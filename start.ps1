@@ -1,0 +1,37 @@
+# Start the project agent with automatic session continuation. No host permission
+# is granted here. A full -Resume ID can also hand off from an older fhwin.
+[CmdletBinding()]
+param(
+    [ValidatePattern('^[0-9a-f]{32}$')][string]$Resume,
+    [switch]$Rebuild
+)
+$ErrorActionPreference = 'Stop'
+$exe = Join-Path $PSScriptRoot 'out\paper\fhwin.exe'
+if ($Resume) {
+    $data = if ($env:FHWIN_HOME) { $env:FHWIN_HOME } else { Join-Path $env:LOCALAPPDATA 'FreeHandCpp' }
+    $lock = Join-Path $data "locks\$Resume.lock"
+    if (Test-Path -LiteralPath $lock) {
+        $file = [IO.File]::Open($lock, 'Open', 'ReadWrite', 'ReadWrite')
+        try {
+            $notified = $false
+            while ($true) {
+                try { $file.Lock(0,1); break }
+                catch [IO.IOException] {
+                    if (($_.Exception.GetBaseException().HResult -band 65535) -ne 33) { throw }
+                    if (!$notified) {
+                        Write-Host 'Waiting for the previous session. Type /quit there to finish the handoff.'
+                        $notified = $true
+                    }
+                    Start-Sleep -Milliseconds 500
+                }
+            }
+            $file.Unlock(0,1)
+        } finally { $file.Dispose() }
+    }
+}
+if ($Rebuild -or !(Test-Path -LiteralPath $exe)) {
+    & (Join-Path $PSScriptRoot 'build.ps1') -Preset paper
+}
+$options = @('--persistent')
+if ($Resume) { $options += @('--resume', $Resume) }
+& $exe @options

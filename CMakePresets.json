@@ -1,0 +1,45 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "windows",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/${presetName}",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>",
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+        "BUILD_TESTING": "ON"
+      }
+    },
+    {
+      "name": "continuity",
+      "inherits": "windows"
+    },
+    {
+      "name": "context",
+      "inherits": "windows"
+    },
+    { "name": "paper", "inherits": "windows" },
+    {
+      "name": "debug",
+      "inherits": "windows",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows", "configurePreset": "windows" },
+    { "name": "continuity", "configurePreset": "continuity" },
+    { "name": "context", "configurePreset": "context" },
+    { "name": "paper", "configurePreset": "paper" },
+    { "name": "debug", "configurePreset": "debug" }
+  ],
+  "testPresets": [
+    { "name": "windows", "configurePreset": "windows", "output": { "outputOnFailure": true } },
+    { "name": "continuity", "configurePreset": "continuity", "output": { "outputOnFailure": true } },
+    { "name": "context", "configurePreset": "context", "output": { "outputOnFailure": true } },
+    { "name": "paper", "configurePreset": "paper", "output": { "outputOnFailure": true } },
+    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } }
+  ]
+}

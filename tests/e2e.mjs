@@ -1,0 +1,357 @@
+// Real CLI, real Git Bash, synthetic Responses service. No external API or credentials.
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {once} from "node:events";
+import * as fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import {setTimeout as delay} from "node:timers/promises";
+
+const exe = path.resolve(process.argv[2]);
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "fhwin CLI Ω "));
+const project = path.join(root, "test project");
+const home = path.join(root, "private data");
+fs.mkdirSync(project);
+const key = "synthetic-only-do-not-copy";
+const requests = [];
+const queue = [];
+let serverError;
+
+const service = http.createServer(async (req, res) => {
+  try {
+    let raw = "";
+    req.setEncoding("utf8");
+    for await (const chunk of req) raw += chunk;
+    assert.equal(req.method, "POST");
+    assert.equal(req.url, "/v1/responses");
+    assert.equal(req.headers.authorization, undefined);
+    assert.ok(!raw.includes(key));
+    const data = JSON.parse(raw);
+    assert.equal(data.store, false);
+    if (data.instructions.startsWith("Summarize this historical transcript")) {
+      assert.deepEqual(data.tools, []);
+    } else {
+      assert.deepEqual(data.tools.map(t => t.name), ["bash"]);
+      assert.ok(!data.tools[0].strict);
+    }
+    requests.push(data);
+    assert.ok(queue.length, "Unexpected extra model request");
+    await queue.shift()(data, res);
+  } catch (e) {
+    serverError = e;
+    if (!res.headersSent) res.writeHead(400);
+    res.end();
+  }
+});
+service.listen(0, "127.0.0.1");
+await once(service, "listening");
+const base = "http://127.0.0.1:" + service.address().port + "/v1";
+const flags = ["--api-base", base, "--allow-host-exec"];
+
+function start(args, input = "") {
+  const child = spawn(exe, args, {
+    cwd: project, windowsHide: true,
+    env: {...process.env, FHWIN_HOME: home, OPENAI_API_KEY: key}
+  });
+  let stdout = "", stderr = "";
+  child.stdout.setEncoding("utf8").on("data", data => stdout += data);
+  child.stderr.setEncoding("utf8").on("data", data => stderr += data);
+  child.stdin.end(input);
+  const completed = once(child, "close").then(([code]) => {
+    if (serverError) throw serverError;
+    return {code, stdout, stderr};
+  });
+  return {child, completed};
+}
+async function run(args, expected = 0, input = "") {
+  const r = await start(args, input).completed;
+  assert.equal(r.code, expected, JSON.stringify(r));
+  assert.ok(!r.stdout.includes(key) && !r.stderr.includes(key));
+  return r;
+}
+const call = (id, command) => ({
+  type: "function_call", status: "completed", call_id: id, name: "bash",
+  arguments: JSON.stringify({command})
+});
+const reply = text => ({
+  type: "message", role: "assistant", content: [{type: "output_text", text, annotations: []}]
+});
+const usage = {input_tokens: 101, output_tokens: 9, input_tokens_details: {cached_tokens: 50}};
+const sse = packet => "data: " + JSON.stringify(packet) + "\r\n\r\n";
+function answer(...items) {
+  queue.push(async (_, res) => {
+    res.writeHead(200, {"Content-Type": "text/event-stream"});
+    const frames = items.map((item, output_index) => sse({type: "response.output_item.done", item, output_index}));
+    if (items[0]?.type === "message")
+      frames.unshift(sse({type: "response.output_text.delta", delta: items[0].content[0].text}));
+    frames.push(sse({type: "response.completed", response: {status: "completed", usage}}));
+    const bytes = Buffer.from(frames.join(""));
+    for (let i = 0; i < bytes.length; i += 13) res.write(bytes.subarray(i, i + 13));
+    res.end();
+  });
+}
+function lastSession() {
+  const files = fs.readdirSync(path.join(home, "sessions"));
+  return files.map(id => path.join(home, "sessions", id))
+    .sort((a,b) => fs.statSync(path.join(b, "session.json")).mtimeMs - fs.statSync(path.join(a, "session.json")).mtimeMs)[0];
+}
+function read(file) { return fs.readFileSync(file, "utf8"); }
+const lines = data => data.trim().split("\n").map(line => JSON.parse(line));
+
+try {
+  assert.ok(JSON.parse((await run(["doctor", "--json"])).stdout).bash.endsWith("/bin/bash.exe"));
+  assert.equal(JSON.parse((await run(["/status", "--json"])).stdout).mode, "environment");
+  await run(["/login", "openai"], 2, key);
+  await run([...flags, "-p", "  /login " + key], 2);
+  assert.equal(fs.readdirSync(path.join(home, "sessions")).length, 0);
+  await run(["--api-base", base, "-p", "denied"], 2);
+  assert.equal(requests.length, 0);
+  fs.writeFileSync(path.join(project, "AGENTS.md"), "PRIVATE_PROJECT_INSTRUCTIONS");
+  answer(reply("OLD_MARKER"));
+  await run([...flags, "-p", "seed"]);
+  const dir = lastSession();
+  const id = path.basename(dir);
+  const file = path.join(dir, "transcript.json");
+  assert.ok(!JSON.stringify(requests[0]).includes("PRIVATE_PROJECT_INSTRUCTIONS"));
+
+  // The host exports a prefix. Bash edits it while the new model output is in flight.
+  answer(call("call_1", [
+    "test -z \"$OPENAI_API_KEY\" || exit 17",
+    "echo one >> count.txt",
+    "sed -i 's/OLD_MARKER/NEW_MARKER/g' \"$FREEHAND_SESSION/transcript.json\""
+  ].join("\n")));
+  answer(reply("done Ω"));
+  const edited = await run([...flags, "-c", "-p", "-"], 0, "edit me Ω");
+  assert.equal(edited.stdout, "done Ω\n");
+  let items = requests.at(-1).input;
+  const messages = items.filter(i => i.type === "message");
+  assert.ok(JSON.stringify(messages).includes("NEW_MARKER"));
+  assert.ok(!JSON.stringify(messages).includes("OLD_MARKER"));
+  assert.equal(items.filter(i => JSON.stringify(i).includes("edit me Ω")).length, 1);
+  assert.equal(items.filter(i => i.type === "function_call" && i.call_id === "call_1").length, 1);
+  assert.match(items.find(i => i.type === "function_call_output" && i.call_id === "call_1").output, /exit 0/);
+  assert.equal(items.filter(i => JSON.stringify(i).includes("[harness] turn 2 ")).length, 1);
+  assert.equal(read(path.join(project, "count.txt")).trim(), "one");
+
+  answer(call("call_2", "cat count.txt"), call("call_3", "printf second"));
+  answer(reply("one line Ω"));
+  const again = await run([...flags, "--resume", id.slice(0, 10), "--json", "-p", "Read the count"]);
+  const events = lines(again.stdout);
+  assert.equal(events.at(-1).summary, "one line Ω");
+  assert.equal(events.filter(e => e.type === "result").length, 1);
+  assert.deepEqual(events.filter(e => e.type === "tool_start").map(e => e.call_id), ["call_2", "call_3"]);
+  assert.match(events.find(e => e.type === "tool_end").result, /^one/);
+  const actions = events.filter(e => e.type === "timing");
+  const summary = events.find(e => e.type === "timing_summary");
+  assert.equal(summary.status, "done");
+  let end = 0;
+  for (const [i, step] of actions.entries()) {
+    assert.equal(step.seq, i + 1);
+    assert.equal(step.submission, summary.submission);
+    assert.ok(step.start_us >= end && step.duration_us >= 0);
+    end = step.start_us + step.duration_us;
+  }
+  assert.ok(end <= summary.duration_us);
+  assert.equal(summary.duration_us, summary.provider_us + summary.backoff_us + summary.bash_us + summary.local_us);
+  assert.equal(summary.slowest_us, Math.max(...actions.map(e => e.duration_us)));
+  assert.deepEqual(actions.filter(e => e.action === "bash").map(e => e.call_id), ["call_2", "call_3"]);
+  for (const step of actions.filter(e => e.action === "bash")) {
+    assert.equal(step.exit_code, 0);
+    assert.ok(step.process_us > 0 && step.process_us <= step.duration_us);
+    assert.ok(step.first_output_us <= step.duration_us);
+  }
+  const model = actions.filter(e => e.action === "provider");
+  assert.equal(model.length, 2);
+  assert.ok(model[1].first_byte_us <= model[1].first_text_us && model[1].first_text_us <= model[1].duration_us);
+  assert.equal(model[1].first_text_us + model[1].after_first_text_us, model[1].duration_us);
+  assert.ok(!("first_text_us" in model[0]));
+  const stats = JSON.parse((await run(["context", "--resume", id, "--json"])).stdout);
+  assert.equal(stats.session, id);
+  assert.equal(stats.categories["tool outputs"].items, 3);
+  assert.equal(stats.paired, true);
+  assert.equal(stats.edits, 1);
+  assert.ok(stats.item_bytes > 0);
+  assert.equal(stats.trim_candidates, 0);
+  const trace = read(path.join(dir, "log/timeline.jsonl"));
+  assert.ok(!trace.includes("cat count.txt") && !trace.includes("one line Ω") && !trace.includes("Read the count"));
+  const replay = await run(["timeline", "--resume", id.slice(0, 8), "--json"]);
+  assert.deepEqual(lines(replay.stdout), lines(trace));
+  assert.equal(lines(trace).filter(e => e.type === "timing_summary").length, 3);
+  const report = await run(["timeline"]);
+  assert.match(report.stdout, /Slowest: /);
+  assert.match(report.stdout, /first text/);
+  assert.match(report.stdout, /bash t004_c2.txt/);
+  assert.equal(JSON.parse(read(path.join(dir, ".state/meta.json"))).turn, 5);
+  assert.equal(JSON.parse(read(path.join(dir, ".state/meta.json"))).cost_known, false);
+  assert.equal((await run(["sessions"])).stdout.trim(), id);
+  await run(["--allow-host-exec", "--resume", id, "-p", "mismatched provider"], 2);
+
+  fs.writeFileSync(file, "malformed");
+  answer(reply("history recovered"));
+  await run([...flags, "-c", "-p", "recover"]);
+  assert.ok(read(file).includes("NEW_MARKER"));
+
+  const saved = lines((await run(["history", "--resume", id, "--json"])).stdout);
+  assert.deepEqual(saved.map(r => r.task), ["seed", "edit me Ω", "Read the count", "recover"]);
+  assert.equal(saved[0].reply, "OLD_MARKER"); // independent of transcript edits
+  assert.equal(saved[2].reply, "one line Ω");
+  assert.ok(!JSON.stringify(saved).includes("Working directory:"));
+  const change = JSON.parse(read(file));
+  change.items[0].content[0].text = "REJECT_ME";
+  fs.writeFileSync(file, JSON.stringify(change));
+  queue.push((_, res) => {
+    res.writeHead(400, {"Content-Type": "application/json"});
+    res.end(JSON.stringify({error: {type: "invalid_request_error", param: "input[0].content",
+      message: "Invalid input[0].content"}}));
+  });
+  answer(reply("reverted"));
+  await run([...flags, "-c", "-p", "reject this edit"]);
+  assert.ok(!read(file).includes("REJECT_ME"));
+  assert.equal(requests.at(-1).input.filter(i => JSON.stringify(i).includes("reject this edit")).length, 1);
+
+  // A dropped stream must not run even a completely delivered function_call.
+  queue.push((_, res) => {
+    res.writeHead(200, {"Content-Type": "text/event-stream"});
+    res.end(sse({type: "response.output_item.done", output_index: 0,
+      item: call("lost", "touch must-not-exist")}));
+  });
+  const dropped = await run([...flags, "-c", "-p", "simulate drop"], 1);
+  assert.equal(dropped.stdout, "");
+  const failureTrace = lines(read(path.join(dir, "log/timeline.jsonl")));
+  assert.equal(failureTrace.at(-1).status, "error");
+  assert.equal(failureTrace.filter(e => e.action === "provider").at(-1).status, "error");
+  assert.equal(fs.existsSync(path.join(project, "must-not-exist")), false);
+
+  // Kill our own test client after its command takes effect. No replay on resume.
+  answer(call("in_flight", "echo once >> crash.txt; sleep 40"));
+  const running = start([...flags, "-c", "-p", "test interruption"]);
+  try {
+    for (let n = 0; n < 300 && !fs.existsSync(path.join(project, "crash.txt")); ++n) await delay(50);
+    assert.ok(fs.existsSync(path.join(project, "crash.txt")));
+    const busy = await run([...flags, "--resume", id, "-p", "busy"], 2);
+    assert.match(busy.stderr, /busy/);
+  } finally {
+    running.child.kill();
+    await running.completed;
+  }
+  answer(reply("safe resume"));
+  await run([...flags, "-c", "-p", "recover after crash"]);
+  const repaired = requests.at(-1).input.find(i => i.type === "function_call_output" && i.call_id === "in_flight");
+  assert.match(repaired.output, /interrupted/);
+  assert.equal(read(path.join(project, "crash.txt")).trim(), "once");
+
+  await run(["trust"], 0, "yes\n");
+  answer(reply("trusted"));
+  await run(["--api-base", base, "-p", "trusted task"]);
+  assert.ok(JSON.stringify(requests.at(-1)).includes("PRIVATE_PROJECT_INSTRUCTIONS"));
+  await run(["untrust"]);
+  await run(["--api-base", base, "-p", "denied again"], 2);
+
+  // An unrelated interrupted session cannot prevent selecting a healthy session.
+  const damaged = path.join(home, "sessions", "0".repeat(32));
+  fs.mkdirSync(damaged);
+  fs.writeFileSync(path.join(damaged, "session.json"), "{truncated");
+  assert.ok((await run(["sessions"])).stdout.includes(id));
+
+  // Transient errors may retry before issuing tools. Never log server diagnostics.
+  queue.push((_, res) => {
+    res.writeHead(429, {"Content-Type": "application/json", "Retry-After": "0"});
+    res.end(JSON.stringify({error: {message: key}}));
+  });
+  queue.push((_, res) => {
+    res.writeHead(200, {"Content-Type": "application/json"});
+    res.end(JSON.stringify({status:"completed", output:[reply("recovered")], usage}));
+  });
+  const retry = await run([...flags, "--json", "--prices", "10,1,20", "-p", "test retry"]);
+  const retryEvents = lines(retry.stdout);
+  assert.equal(retryEvents.at(-1).summary, "recovered");
+  const wait = retryEvents.find(e => e.action === "backoff");
+  const retried = retryEvents.filter(e => e.action === "provider");
+  assert.deepEqual(retried.map(e => e.status), ["retry", "ok"]);
+  assert.deepEqual(retried.map(e => e.attempt), [1, 2]);
+  assert.ok(wait.duration_us >= 450000, "measure the real 500ms wait");
+  const total = retryEvents.find(e => e.type === "timing_summary");
+  assert.equal(total.net_us, total.duration_us - wait.duration_us);
+  assert.equal(wait.http_status,429);
+  assert.equal(total.paper_net_us, total.duration_us - wait.duration_us);
+  assert.equal(total.paper_exec_us, total.paper_net_us - total.provider_us);
+  assert.equal(total.provider_us, retried[0].duration_us + retried[1].duration_us);
+  assert.equal(retryEvents.filter(e => e.type === "retry").length, 1);
+  assert.ok(retryEvents.find(e => e.type === "meter").message.includes("$0.000740"));
+
+  await run([...flags, "--thinking", "invalid", "-p", "rejected"], 2);
+  answer(reply("selected"));
+  await run([...flags, "--thinking", "high", "--model", "demo", "-p", "test settings"]);
+  assert.deepEqual(requests.at(-1).reasoning, {effort: "high"});
+  assert.equal(requests.at(-1).model, "demo");
+  answer(reply("resumed"));
+  await run([...flags, "-c", "-p", "remember effort"]);
+  assert.deepEqual(requests.at(-1).reasoning, {effort: "high"});
+  answer(reply("automatic"));
+  await run([...flags, "-c", "--thinking", "default", "-p", "reset effort"]);
+  assert.ok(!("reasoning" in requests.at(-1)));
+
+  answer(call("failed_command", "echo test; exit 7"), {...call("timeout", ""),
+    arguments: JSON.stringify({command: "sleep 4", timeout_s: 1})});
+  answer(reply("checked failure paths"));
+  const outcomes = lines((await run([...flags, "--json", "-p", "test tool timing statuses"])).stdout)
+    .filter(e => e.action === "bash");
+  assert.deepEqual(outcomes.map(e => e.status), ["nonzero", "timeout"]);
+  assert.equal(outcomes[0].exit_code, 7);
+  assert.ok(outcomes[1].duration_us >= 950000);
+
+  const badBash = await run(["doctor", "--bash", "bash.exe"], 2);
+  assert.match(badBash.stderr, /Git for Windows/);
+
+  if (process.argv[3]) {
+    answer(call("break", "echo ready > ctrl-marker; sleep 40"));
+    const driver = spawn(path.resolve(process.argv[3]), [exe, base], {
+      cwd: project, windowsHide: true, stdio: "inherit",
+      env: {...process.env, FHWIN_HOME: home, OPENAI_API_KEY: key}
+    });
+    const [exit] = await once(driver, "close");
+    assert.equal(exit, 0, "Console interrupt test failed");
+    const interrupted = lastSession();
+    assert.equal(JSON.parse(read(path.join(interrupted, ".state/meta.json"))).status, "interrupted");
+    const aborted = lines(read(path.join(interrupted, "log/timeline.jsonl")));
+    assert.equal(aborted.find(e => e.action === "bash").status, "interrupted");
+    assert.equal(aborted.at(-1).status, "interrupted");
+    const transcript = JSON.parse(read(path.join(interrupted, "transcript.json")));
+    assert.equal(transcript.items.filter(i => i.type === "function_call_output" && i.call_id === "break").length, 1);
+  }
+
+  if (process.argv[4]) {
+    answer(reply("**STREAM_SUCCESS** " + "old detail ".repeat(90)));
+    answer(reply("RESUME_SUCCESS"));
+    answer(reply("THIRD_SUCCESS"));
+    answer(reply("SYNTHETIC_HANDOFF"));
+    answer(reply("AFTER_SUCCESS"));
+    const driver = spawn(path.resolve(process.argv[4]), [exe, base], {
+      cwd: project, windowsHide: true, stdio: "inherit"
+    });
+    const [exit] = await once(driver, "close");
+    assert.equal(exit, 0, "Interactive preference test failed");
+    const compacted = requests.at(-1);
+    assert.ok(compacted.input[0].content[0].text.includes("SYNTHETIC_HANDOFF"));
+    assert.ok(!JSON.stringify(compacted.input).includes("old detail"));
+    assert.ok(JSON.stringify(compacted.input).includes("RESUME_SUCCESS"));
+    assert.ok(JSON.stringify(compacted.input).includes("THIRD_SUCCESS"));
+    assert.deepEqual(requests.at(-2).tools, []);
+    const last = requests.at(-4);
+    assert.equal(last.model, "fixture");
+    assert.equal(last.reasoning.effort, "high");
+    assert.ok(last.input.some(item => item.content?.[0]?.text?.includes("line one\nline two")));
+    assert.ok(last.input.some(item => item.content?.[0]?.text?.includes("STREAM_SUCCESS")));
+  }
+  for (const name of fs.readdirSync(home, {recursive: true})) {
+    const f = path.join(home, name);
+    if (fs.statSync(f).isFile()) assert.ok(!read(f).includes(key), name);
+  }
+  assert.equal(queue.length, 0);
+  console.log("CLI end-to-end passed (" + requests.length + " loopback requests).");
+} finally {
+  service.closeAllConnections();
+  service.close();
+  fs.rmSync(root, {recursive: true, force: true, maxRetries: 5});
+}

@@ -1,0 +1,176 @@
+// Walk the real line editor and the separate no-echo prompt in a private console.
+// The child sees an empty, disposable home and no provider configuration.
+#include <windows.h>
+#include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
+constexpr auto sample = L"sk-synthetic-fhwin-only-0123456789abcdef";
+
+bool type_keys(HANDLE input, std::wstring_view line) {
+    std::vector<INPUT_RECORD> events;
+    for (auto ch : line) {
+        INPUT_RECORD event{};
+        event.EventType = KEY_EVENT;
+        auto& key = event.Event.KeyEvent;
+        key.bKeyDown = TRUE;
+        key.wRepeatCount = 1;
+        key.uChar.UnicodeChar = ch;
+        auto scan = VkKeyScanW(ch);
+        key.wVirtualKeyCode = scan == -1 ? VK_PACKET : LOBYTE(scan);
+        if (scan != -1 && (HIBYTE(scan) & 1)) key.dwControlKeyState = SHIFT_PRESSED;
+        if (scan != -1 && (HIBYTE(scan) & 2)) key.dwControlKeyState |= LEFT_CTRL_PRESSED;
+        events.push_back(event);
+        key.bKeyDown = FALSE;
+        events.push_back(event);
+    }
+    DWORD written = 0;
+    return WriteConsoleInputW(input, events.data(), static_cast<DWORD>(events.size()), &written)
+        && written == events.size();
+}
+
+bool type_line(HANDLE input, std::wstring line) {
+    return type_keys(input, line + L'\r');
+}
+
+std::wstring screen() {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (!GetConsoleScreenBufferInfo(out, &info)) return {};
+    auto length = static_cast<DWORD>(info.dwSize.X) * (info.dwCursorPosition.Y + 1);
+    std::wstring text(length, L'\0');
+    DWORD n = 0;
+    if (!ReadConsoleOutputCharacterW(out, text.data(), length, {0, 0}, &n)) return {};
+    text.resize(n);
+    return text;
+}
+
+int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
+    DWORD pid;
+    if (GetConsoleProcessList(&pid, 1) != 1 || pid != GetCurrentProcessId()) return 2;
+    auto home = fs::current_path() / "data";
+    if ((!resume && fs::exists(home)) || !SetEnvironmentVariableW(L"FHWIN_HOME", home.c_str()) ||
+        !SetEnvironmentVariableW(L"OPENAI_API_KEY", L"")) return 3;
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD initial;
+    if (!GetConsoleMode(input, &initial) || !(initial & ENABLE_ECHO_INPUT)) return 4;
+    auto line = L"\"" + cli + L"\"";
+    if (!base.empty()) {
+        if (!base.starts_with(L"http://127.0.0.1:")) return 18;
+        line += L" --allow-host-exec --api-base " + base;
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(cli.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 5;
+    CloseHandle(pi.hThread);
+    Handle child(pi.hProcess, CloseHandle);
+
+    size_t cursor = 0;
+    auto expect = [&](const wchar_t* expected, bool hidden = false) {
+        const auto until = GetTickCount64() + 8000;
+        do {
+            auto text = screen();
+            if (text.find(sample) != text.npos) return false;
+            auto pos = text.find(expected, cursor);
+            DWORD mode = 0;
+            if (pos != text.npos && GetConsoleMode(input, &mode) &&
+                (hidden ? !(mode & ENABLE_ECHO_INPUT) : mode == initial)) {
+                cursor = pos + wcslen(expected);
+                return true;
+            }
+        } while (GetTickCount64() < until && WaitForSingleObject(child.get(), 15) == WAIT_TIMEOUT);
+        return false;
+    };
+
+    if (!expect(L"> ")) return 6;
+    if (!base.empty()) {
+        if (!resume) {
+            if (!type_line(input, L"/model fixture") || !expect(L"Model: fixture")) return 19;
+            if (!type_line(input, L"/thi\t high") || !expect(L"Thinking: high")) return 20;
+            if (!type_line(input, L"/persist on") || !expect(L"Project persistence: on")) return 21;
+            if (!type_line(input, L"line one\nline two") || !expect(L"STREAM_SUCCESS")) return 22;
+        } else {
+            if (!type_line(input, L"/context") || !expect(L"Working context:")) return 26;
+            if (!type_line(input, L"/context snapshot") || !expect(L"Saved context:")) return 27;
+            if (!type_line(input, L"/history 1") || !expect(L"STREAM_SUCCESS")) return 25;
+            if (!type_line(input, L"followup") || !expect(L"RESUME_SUCCESS")) return 23;
+            if (!type_line(input, L"third task") || !expect(L"THIRD_SUCCESS")) return 28;
+            if (!type_line(input, L"/context compact") || !expect(L"Type yes:")) return 29;
+            if (!type_line(input, L"yes") || !expect(L"Summary installed")) return 30;
+            if (!type_line(input, L"after summary") || !expect(L"AFTER_SUCCESS")) return 31;
+        }
+        if (!type_line(input, L"/quit") || WaitForSingleObject(child.get(), 5000) != WAIT_OBJECT_0) return 24;
+        if (resume) return 0;
+        return exercise(cli, base, true);
+    }
+    const auto file = home / "openai.dpapi";
+    // Both cancellation keys must restore echo without retaining partial input.
+    for (wchar_t cancel : {L'\x1b', L'\x03'}) {
+        if (!type_line(input, L"/login openai") || !expect(L"OpenAI API key", true)) return 15;
+        if (!type_keys(input, std::wstring(sample) + cancel) || !expect(L"> ") || fs::exists(file)) return 16;
+    }
+    if (!type_line(input, L"/login") || !expect(L"Choose 1, 2 or 3")) return 17;
+    if (!type_line(input, L"2") || !expect(L"OpenAI API key", true)) return 7;
+    if (!type_line(input, sample) || !expect(L"API key saved")) return 8;
+    if (!fs::is_regular_file(file) || !fs::file_size(file)) return 9;
+    if (!type_line(input, L"/status") || !expect(L"OpenAI API key")) return 10;
+    if (!type_line(input, L"/logout") || !expect(L"Signed out") || fs::exists(file)) return 11;
+    if (!type_line(input, L"/quit") || WaitForSingleObject(child.get(), 5000) != WAIT_OBJECT_0) return 12;
+    DWORD status = 0;
+    if (!GetExitCodeProcess(child.get(), &status) || status != 0) return 13;
+    if (fs::exists(home / "sessions") && !fs::is_empty(home / "sessions")) return 14;
+    return 0;
+}
+
+int launch(const std::wstring& cli, const fs::path& cwd, std::wstring base) {
+    wchar_t self[32768];
+    auto length = GetModuleFileNameW(nullptr, self, 32768);
+    if (!length || length == 32768) return 1;
+    auto line = L"\"" + std::wstring(self, length) + L"\" --driver \"" + cli + L"\"";
+    if (!base.empty()) line += L" " + base;
+    Handle job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+        return 1;
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(self, line.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE | CREATE_SUSPENDED,
+                        nullptr, cwd.c_str(), &si, &pi)) return 1;
+    Handle driver(pi.hProcess, CloseHandle);
+    Handle thread(pi.hThread, CloseHandle);
+    if (!AssignProcessToJobObject(job.get(), driver.get())) {
+        TerminateProcess(driver.get(), 1);
+        return 1;
+    }
+    if (ResumeThread(thread.get()) == DWORD(-1) || WaitForSingleObject(driver.get(), 45000) != WAIT_OBJECT_0)
+        return 1;
+    DWORD status = 0;
+    if (!GetExitCodeProcess(driver.get(), &status) || status != 0) {
+        std::fprintf(stderr, "Console login failed at step %lu\n", status);
+        return 1;
+    }
+    return 0;
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    if ((argc == 3 || argc == 4) && std::wstring_view(argv[1]) == L"--driver") return exercise(argv[2], argc == 4 ? argv[3] : L"");
+    if ((argc != 2 && argc != 3) || !fs::path(argv[1]).is_absolute()) return 1;
+    auto cwd = fs::temp_directory_path() / (L"fhwin-login-" + std::to_wstring(GetCurrentProcessId())
+                                            + L"-" + std::to_wstring(GetTickCount64()));
+    if (!fs::create_directory(cwd)) return 1;
+    auto result = launch(argv[1], cwd, argc == 3 ? argv[2] : L"");
+    std::error_code ec;
+    fs::remove_all(cwd, ec);
+    return result;
+}
