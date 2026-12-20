@@ -178,7 +178,7 @@ Edits are backed up in `.state/context/ID.json` in the private session. A comman
 
 Design references: [Microsoft FreeHand's editable transcript](https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/agent.py), [optional compactor](https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/compaction.py), and the [Freehand paper, Table 8 and ablations](https://arxiv.org/html/2612.02442v1). The paper reports different editing frequencies across tasks, not a universal threshold. This port therefore preserves the model's native edit interface by default. Local selective recall and opt-in text trimming are Windows-host additions. Unlike upstream's token-target compactor, our summary cut uses whole user requests and never intentionally splits a request. There is no automatic paid summarization.
 
-### Workspace recovery (v0.5)
+### Workspace recovery
 
 By default, each normal development request (interactive or `-p`) saves a **before** checkpoint before contacting the provider and an **after** checkpoint when it finishes, including ordinary failures and cancellation. The two scans appear as `workspace_before` and `workspace_after` in the timeline. `--paper` omits this extra work; `--no-snapshots` explicitly opts out for a normal invocation. Snapshots do not require Git and never change the index, commits or branches.
 
@@ -197,6 +197,49 @@ By default, each normal development request (interactive or `-p`) saves a **befo
 **Privacy and coverage:** Use a dedicated `FHWIN_HOME` outside the project. Snapshots live in `workspaces/<project hash>` there, with SHA-256 deduplication and one writer per project. Contents are local, not encrypted or automatically expired. The scanner includes untracked files and **does not interpret `.gitignore`**. Before first use, add sensitive or generated file/directory names to `.fhwinignore` in the project root (one literal basename per line, applies at all depths, `#` for comments, no paths or wildcards). Default exclusions include Git metadata, `out`, `build`, `node_modules`, common credential/config filenames, some common key signatures and linked files/directories. These are heuristics, **not a guarantee** against capturing secrets. For sensitive projects disable capture. Use a private, access-controlled directory and do not publish it. With all instances closed you can remove the project's workspace store to permanently discard its recovery history.
 
 Only regular files up to 16 MiB are covered, not empty directories, links, metadata, alternate streams, the Git database or files outside this directory. The capture limit is 50,000 files / 256 MiB per scan. Excess totals, unreadable files or an unavailable before checkpoint stop a normal request; if the after scan fails, the before checkpoint remains. Structural file/directory swaps, case-only renames and locked/read-only paths may require manual recovery. Text previews are limited to 1 MiB combined, 2,000 changed lines and 500 bytes per line; large comparisons use a labeled changed-span estimate. These preview limits do not truncate stored bytes.
+
+### Git-aware history (opt-in)
+
+Use `/snapshot git` for **one** checkpoint, or start `fhwin --git-snapshots` to include Git evidence throughout a normal run. The latter cannot be combined with `--paper` or `--no-snapshots`. Without the flag ordinary captures remain filesystem-only. Non-Git directories still work. Use a current Git for Windows with `--no-lazy-fetch` support and a trusted checkout. The extra scans and Git processes take time.
+
+For example, to see what happened **after staging** a file, run `/snapshot git`, copy its ID, then compare that snapshot to itself with different layers:
+
+```text
+/snapshot files ID
+/snapshot show ID src/app.cpp --head --lines 20:50
+/diff ID ID src/app.cpp --from staged --to working
+/filehistory src/app.cpp
+/diff OLDER NEWER src/app.cpp
+/restore OLDER src/app.cpp "tests/app test.cpp"
+```
+
+Use project-relative names, `/` separators, double quotes for spaces and unique ID prefixes. `show` defaults to working bytes; `--lines FIRST:LAST` is inclusive and 1-based for UTF-8 text. Compare any two saved layers (`working`, `head`, `staged`, or merge stages `base`, `ours`, `theirs`). An unmerged path has no single staged version. Diffs compare **file contents**, not mode changes. File history follows the exact path, not renames.
+
+`/restore ID PATH...` restores **only the selected working paths**, never a branch, commit or index. It compares each target with the latest saved working version and disk. If disk differs from both, it refuses the whole operation rather than merging or overwriting. A selected path absent from the target can be deleted. New checkpoints distinguish captured omissions from deletions; older checkpoints did not record omissions, so selective restore refuses deletions from those. Inspect the preview and type `yes` to save a backup and apply. **Omitting all paths selects full restore**, including independent changes.
+
+#### Offline inspection and memory
+
+Run in the same project directory, using the same private home. No provider, Git checkout or active session is required to read published snapshots. `--json` produces one JSON object per line, including full SHA-256 content references, UTF-8 `text` or binary `base64` for `show`. Substitute real IDs and paths:
+
+```powershell
+fhwin workspace snapshots --json
+fhwin workspace files ID --json
+fhwin workspace show ID src/app.cpp --staged --lines 20:50 --json
+fhwin workspace diff OLDER NEWER --json
+fhwin workspace filehistory src/app.cpp --json
+fhwin workspace changes --session SESSION_ID --json
+```
+
+`/history N`, `fhwin history --json`, JSON history search and opt-in history recall can include a `workspace` reference with before/after IDs, a working change count and an optional commit. A failed after capture may leave only a before ID. Use `changes` for paired request edits, `snapshots` for all checkpoints. An archived reply is a claim: compare the linked bytes and check current disk separately, especially after undo. Neither the author of an edit nor a passing test result can be inferred from these records.
+
+With `--git-snapshots`, agent Bash gets `fh-history` as a read-only shorthand for `fhwin workspace`, including `fh-history snapshots --session current --json`. You can ask the agent to use it. It reads already published data for the active directory, even during a request. No new provider tool or prompt is installed. No file body is injected by the references, but **requested output can enter model context and logs** like any Bash output. Bash runs as you, not in a sandbox.
+
+#### What Git evidence means
+
+- The private store saves eligible bytes independently of Git objects. It never backs up or restores `.git`. Captures include the current branch or detached/unborn state, HEAD and its reported direct parents, tracked modes and object IDs, staged changes and merge stages. Linked worktrees are separate projects; starting in a subdirectory limits paths to that subtree.
+- `files` compares HEAD → index (`index_change`) and index → disk (`working_change`). `A`, `M`, `D`, `U` mean added, modified, deleted, unmerged; `?` means working-only. Unique exact staged moves include rename hints. **These are raw byte comparisons, not `git status`**: CRLF conversion, filters, sparse checkouts and ignored paths can differ. The reader does not run clean/smudge filters, call `git status` or fetch missing blobs.
+- Privacy exclusions apply to all layers. Counts and diffs describe covered paths only. Check `excluded`, `git.partial`, `excluded_entries` and `unavailable_versions`. Missing hashes are not recoverable contents. The same 16 MiB file and 256 MiB capture limits apply; Git blobs share the remaining byte budget. Git metadata includes names and identifiers, which may themselves be sensitive. Tightening `.fhwinignore` hides matching paths from inspection but does not erase existing objects or logs.
+- The reader rechecks working files, HEAD, branch, tree and index before publishing. Changes observed between scans or Git errors can abort capture; this is not an atomic filesystem snapshot. Retry when idle or omit the flag for ordinary filesystem recovery. See the [offline workspace-v2 benchmark](research/workspace-v2.md).
 
 ### Branching and local history search
 

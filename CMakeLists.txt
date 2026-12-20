@@ -30,6 +30,7 @@ add_library(fhcore STATIC
     src/cli/workspace_view.cpp
     src/cli/performance.cpp
     src/core/workspace.cpp
+    src/core/git_snapshot.cpp
     src/cli/browser.cpp
     src/cli/identity.cpp
     src/cli/secret.cpp
@@ -84,6 +85,11 @@ if(BUILD_TESTING)
   set_tests_properties(parallel_workers PROPERTIES TIMEOUT 65)
   add_test(NAME paper_protocol COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/paper.mjs" "$<TARGET_FILE:fhwin>")
   set_tests_properties(paper_protocol PROPERTIES TIMEOUT 90)
+  add_executable(fh_workspace_probe tests/workspace_probe.cpp)
+  target_link_libraries(fh_workspace_probe PRIVATE fhcore)
+  add_test(NAME workspace_v2_benchmark COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/workspace-v2.mjs"
+      "$<TARGET_FILE:fhwin>" "$<TARGET_FILE:fh_workspace_probe>")
+  set_tests_properties(workspace_v2_benchmark PROPERTIES TIMEOUT 120)
   add_executable(fh_memory_probe tests/memory_probe.cpp)
   target_link_libraries(fh_memory_probe PRIVATE fhcore)
   add_test(NAME memory_benchmark COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/memory.mjs"

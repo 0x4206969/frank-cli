@@ -1,4 +1,5 @@
 #include "win32/files.hpp"
+#include "win32/git.hpp"
 
 #include <windows.h>
 #include <algorithm>
@@ -59,7 +60,7 @@ fs::path direct_root(const fs::path& wrapper) {
 
 // Keep the child independent of shell startup overrides and provider credentials.
 std::wstring environment(const fs::path& session, const fs::path& script, const std::wstring& key_env,
-                         const fs::path& root) {
+                         const fs::path& root, const fs::path& project) {
     auto less = [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; };
     std::map<std::wstring, std::wstring, decltype(less)> vars;
     for (auto name : {L"APPDATA", L"FHWIN_WORKER", L"COMSPEC", L"HOMEDRIVE", L"HOMEPATH", L"INCLUDE", L"LIB", L"LIBPATH",
@@ -92,6 +93,15 @@ std::wstring environment(const fs::path& session, const fs::path& script, const 
         vars[L"EXEPATH"] = (root / L"bin").native();
         vars[L"PATH"] = (root / L"mingw64\\bin").native() + L";" + (root / L"usr\\bin").native() +
                         L";" + (fs::path(home) / L"bin").native() + L";" + get(L"PATH");
+    }
+    if (!project.empty()) {
+        std::wstring exe(32768,0);
+        auto n = GetModuleFileNameW(nullptr,exe.data(),static_cast<DWORD>(exe.size()));
+        check(n && n < exe.size(), "Finding history executable");
+        exe.resize(n);
+        vars[L"FHWIN_HISTORY_EXE"] = fs::path(exe).generic_wstring();
+        vars[L"FHWIN_HISTORY_PROJECT"] = project.generic_wstring();
+        vars[L"FHWIN_HOME"] = session.parent_path().parent_path().generic_wstring();
     }
     vars[L"FREEHAND_SCRIPT"] = script.generic_wstring();
     vars[L"FREEHAND_SESSION"] = session.generic_wstring();
@@ -152,11 +162,9 @@ void terminate(const Handle& job, const Handle& process) {
     }
 }
 
-Handle launch(const fs::path& bash, const fs::path& cwd, std::wstring env, HANDLE job, HANDLE out) {
-    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
-    auto in = handle(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                                 OPEN_EXISTING, 0, nullptr), "Opening NUL for Bash");
-    HANDLE io[]{in.get(), out};
+Handle spawn(const fs::path& exe, const fs::path& cwd, std::wstring env, HANDLE job,
+             HANDLE in, HANDLE out, HANDLE err, std::wstring line) {
+    HANDLE io[]{in, out, err};
     SIZE_T size = 0;
     InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
     std::vector<char> buffer(size);
@@ -167,22 +175,30 @@ Handle launch(const fs::path& bash, const fs::path& cwd, std::wstring env, HANDL
     // Attribute assignment happens before even the Git wrapper can spawn its first child.
     check(UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof(job), nullptr, nullptr),
           "Assigning the Bash job");
-    check(UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, io, sizeof(io), nullptr, nullptr),
+    check(UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, io, in == err || out == err ? sizeof(HANDLE)*2 : sizeof(io), nullptr, nullptr),
           "Restricting inherited handles");
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof(si);
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdInput = in.get();
-    si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = out;
+    si.StartupInfo.hStdInput = in;
+    si.StartupInfo.hStdOutput = out;
+    si.StartupInfo.hStdError = err;
     si.lpAttributeList = list;
     PROCESS_INFORMATION pi{};
-    auto line = L"\"" + bash.native() + LR"(" --noprofile --norc -lc "source \"$FREEHAND_SCRIPT\"")";
-    check(CreateProcessW(bash.c_str(), line.data(), nullptr, nullptr, TRUE,
+    check(CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, TRUE,
                          EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
                          env.data(), cwd.c_str(), &si.StartupInfo, &pi),
-          "Starting Git Bash in a Windows job");
+          "Starting child in a Windows job");
     CloseHandle(pi.hThread);
     return Handle(pi.hProcess);
+}
+
+Handle launch(const fs::path& bash, const fs::path& cwd, std::wstring env, HANDLE job, HANDLE out) {
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+    auto in = handle(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                                 OPEN_EXISTING, 0, nullptr), "Opening NUL for Bash");
+    auto line = L"\"" + bash.native() + LR"(" --noprofile --norc -lc "source \"$FREEHAND_SCRIPT\"")";
+    return spawn(bash, cwd, std::move(env), job, in.get(), out, out, std::move(line));
 }
 
 std::string read_at(HANDLE file, LONGLONG offset, DWORD bytes) {
@@ -242,14 +258,15 @@ std::string preview(HANDLE file, const fs::path& path) {
 
 class BashShell final : public IShell {
     fs::path root_, bash_, cwd_, session_;
+    bool history_;
     std::wstring key_env_;
     std::vector<Handle> background_;
 
 public:
-    BashShell(fs::path bash, fs::path cwd, fs::path session, const std::string& key_env, bool direct)
+    BashShell(fs::path bash, fs::path cwd, fs::path session, const std::string& key_env, bool direct, bool history)
         : root_(direct ? direct_root(bash) : fs::path{}),
           bash_(direct ? root_ / L"usr\\bin\\bash.exe" : std::move(bash)),
-          cwd_(std::move(cwd)), session_(std::move(session)), key_env_(widen(key_env)) {}
+          cwd_(std::move(cwd)), session_(std::move(session)), history_(history), key_env_(widen(key_env)) {}
 
     std::string run(const std::string& command, int timeout_s, const fs::path& output,
                     std::stop_token stop, const Sink& emit, ShellStats* stats) override {
@@ -261,7 +278,8 @@ public:
         if (output.parent_path() != logs / "outputs") throw std::invalid_argument("Invalid Bash log path");
         for (const auto& dir : {session_, state, logs, output.parent_path()}) ensure_dir(dir);
         auto script = state / (unique_id() + ".sh");
-        auto source = write_script(script, command);
+        auto source = write_script(script, history_ ?
+            "fh-history() { \"$FHWIN_HISTORY_EXE\" workspace \"$@\"; }\n" + command : command);
         SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
         constexpr DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
         auto out = handle(CreateFileW(output.c_str(), GENERIC_WRITE, share, &inherit, CREATE_NEW, 0, nullptr),
@@ -271,7 +289,7 @@ public:
         auto job = new_job();
         auto cancel = handle(CreateEventW(nullptr, TRUE, FALSE, nullptr), "Creating a Bash cancellation event");
         std::stop_callback callback(stop, [&] { SetEvent(cancel.get()); });
-        auto env = environment(session_, script, key_env_, root_);
+        auto env = environment(session_, script, key_env_, root_, history_ ? cwd_ : fs::path{});
         if (stop.stop_requested()) throw Cancelled{};
         const auto start = Clock::now();
         auto process = launch(bash_, cwd_, std::move(env), job.get(), out.get());
@@ -321,6 +339,70 @@ public:
 };
 } // namespace
 
+std::string GitReader::run(Plumbing command, std::string_view input, size_t limit) const {
+    const wchar_t* args = nullptr;
+    switch (command) {
+    case Plumbing::root: args = L"rev-parse --show-toplevel"; break;
+    case Plumbing::branch: args = L"symbolic-ref -q HEAD"; break;
+    case Plumbing::head: args = L"rev-parse --verify -q HEAD"; break;
+    case Plumbing::parents: args = L"rev-list --parents -1 HEAD"; break;
+    case Plumbing::tree: args = L"ls-tree -rz HEAD -- ."; break;
+    case Plumbing::index: args = L"ls-files --stage -z -- ."; break;
+    case Plumbing::sizes: args = L"cat-file --batch-check"; break;
+    case Plumbing::blobs: args = L"cat-file --batch"; break;
+    }
+    auto line = L"\"" + exe.native() + L"\" --no-pager --no-optional-locks --no-lazy-fetch --no-replace-objects "
+        L"-c core.fsmonitor=false -c core.hooksPath=NUL -c protocol.allow=never -c core.quotePath=false " + args;
+    std::wstring env;
+    for (auto key : {L"GIT_CONFIG_GLOBAL=NUL", L"GIT_CONFIG_NOSYSTEM=1", L"GIT_TERMINAL_PROMPT=0"}) {
+        env += key; env.push_back(0);
+    }
+    for (auto key : {L"SystemRoot", L"TEMP", L"TMP", L"USERPROFILE", L"WINDIR"}) {
+        env += std::wstring(key) + L"=" + variable(key); env.push_back(0);
+    }
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+    auto err = handle(CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &inherit, OPEN_EXISTING, 0, nullptr), "Git null device");
+    Handle in;
+    if (!input.empty()) {
+        // Only validated object IDs, never paths or file contents. A seekable
+        // input avoids a pipe deadlock when both sides have large batches.
+        in = handle(CreateFileW((scratch / unique_id()).c_str(), GENERIC_READ | GENERIC_WRITE, 0, &inherit,
+            CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE | FILE_ATTRIBUTE_TEMPORARY, nullptr), "Git batch input");
+        DWORD n{};
+        check(input.size() <= MAXDWORD && WriteFile(in.get(), input.data(), static_cast<DWORD>(input.size()), &n, nullptr)
+            && n == input.size() && SetFilePointerEx(in.get(), {}, nullptr, FILE_BEGIN), "Writing Git input");
+    }
+    HANDLE r{}, w{};
+    check(CreatePipe(&r, &w, &inherit, 65536), "Git output pipe");
+    Handle reader(r), writer(w);
+    auto job = new_job();
+    auto process = spawn(exe, cwd, std::move(env), job.get(), in ? in.get() : err.get(), w, err.get(), std::move(line));
+    writer.reset();
+    std::string result;
+    auto deadline = Clock::now() + 15s;
+    for (;;) {
+        if (Clock::now() > deadline) throw std::runtime_error("Git capture timed out.");
+        DWORD ready{};
+        if (!PeekNamedPipe(r, nullptr, 0, nullptr, &ready, nullptr)) {
+            if (GetLastError() == ERROR_BROKEN_PIPE) break;
+            check(false, "Inspecting Git pipe");
+        }
+        if (!ready) { WaitForSingleObject(process.get(), 1); continue; }
+        if (result.size() + ready > limit) throw std::runtime_error("Git capture size limit exceeded.");
+        auto offset = result.size();
+        result.resize(offset + ready);
+        DWORD n{};
+        check(ReadFile(r, result.data()+offset, ready, &n, nullptr), "Reading Git pipe");
+        result.resize(offset+n);
+    }
+    DWORD code{};
+    check(WaitForSingleObject(process.get(), 5000) == WAIT_OBJECT_0 && GetExitCodeProcess(process.get(), &code), "Waiting for Git");
+    if (code == 1 && (command == Plumbing::branch || command == Plumbing::head) && result.empty()) return {};
+    if (code) throw std::runtime_error("Unable to read Git state. Check the repository and Git for Windows version.");
+    return result;
+}
+
 fs::path find_bash(const fs::path& explicit_path) {
     if (!explicit_path.empty()) {
         if (git_bash(explicit_path)) return explicit_path;
@@ -344,7 +426,7 @@ fs::path find_bash(const fs::path& explicit_path) {
 }
 
 std::unique_ptr<IShell> make_shell(const fs::path& bash, const fs::path& cwd,
-                                  const fs::path& session, const std::string& key_env, bool direct) {
-    return std::make_unique<BashShell>(bash, cwd, session, key_env, direct);
+                                  const fs::path& session, const std::string& key_env, bool direct, bool history) {
+    return std::make_unique<BashShell>(bash, cwd, session, key_env, direct, history);
 }
 } // namespace fh

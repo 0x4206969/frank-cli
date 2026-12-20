@@ -48,11 +48,14 @@ static Json search_index(const fs::path& home, const fs::path& cwd, const std::s
     // JSONL remains authoritative. Refresh changed archives and drop sessions
     // that no longer belong to the project in a single transaction.
     exec("PRAGMA temp_store=MEMORY; BEGIN IMMEDIATE;"
+         "CREATE TABLE IF NOT EXISTS evidence(session TEXT,num TEXT,refs TEXT,PRIMARY KEY(session,num));"
          "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,stamp TEXT);"
          "CREATE VIRTUAL TABLE IF NOT EXISTS exchanges USING fts5(session UNINDEXED,num UNINDEXED,task,reply);");
     std::map<std::string,std::string> indexed;
     Statement sources(db, "SELECT id,stamp FROM sources");
     while (sources.step()) indexed.emplace(sources.text(0),sources.text(1));
+    Statement drop_refs(db, "DELETE FROM evidence WHERE session=?");
+    Statement add_refs(db, "INSERT INTO evidence VALUES(?,?,?)");
     Statement remove(db, "DELETE FROM exchanges WHERE session=?");
     Statement forget(db, "DELETE FROM sources WHERE id=?");
     Statement remember(db, "INSERT OR REPLACE INTO sources VALUES(?,?)");
@@ -62,22 +65,28 @@ static Json search_index(const fs::path& home, const fs::path& cwd, const std::s
         bool legacy = !fs::exists(file);
         if (legacy) file = s.dir / ".state/transcript.last_good.json";
         if (!fs::exists(file)) continue;
-        auto stamp = std::string(legacy ? "L" : "A") + std::to_string(fs::last_write_time(file).time_since_epoch().count())
+        auto stamp = std::string(legacy ? "L2" : "A2") + std::to_string(fs::last_write_time(file).time_since_epoch().count())
                      + ":" + std::to_string(fs::file_size(file));
         if (auto it = indexed.find(s.id); it != indexed.end()) {
             bool unchanged = it->second == stamp;
             indexed.erase(it);
             if (unchanged) continue;
+            drop_refs.bind(1,s.id); drop_refs.step();
             remove.bind(1,s.id); remove.step();
         }
         size_t n = 0;
         for (auto& row : history(s.dir)) {
             insert.bind(1,s.id); insert.bind(2,std::to_string(++n));
             insert.bind(3,row.at("task")); insert.bind(4,row.at("reply")); insert.step();
+            if (row.contains("workspace") && row["workspace"].is_object()) {
+                add_refs.bind(1,s.id); add_refs.bind(2,std::to_string(n));
+                add_refs.bind(3,row["workspace"].dump()); add_refs.step();
+            }
         }
         remember.bind(1,s.id); remember.bind(2,stamp); remember.step();
     }
     for (auto& [id,stamp] : indexed) {
+        drop_refs.bind(1,id); drop_refs.step();
         remove.bind(1,id); remove.step(); forget.bind(1,id); forget.step();
     }
     exec("COMMIT");
@@ -88,8 +97,13 @@ static Json search_index(const fs::path& home, const fs::path& cwd, const std::s
                        "WHERE exchanges MATCH ? ORDER BY rank LIMIT 30");
     find.bind(1,ranked ? query : phrase+'"');
     Json hits = Json::array();
-    while (find.step()) hits.push_back({{"session",find.text(0)}, {"exchange",sqlite3_column_int64(find.stmt,1)},
+    Statement refs(db, "SELECT refs FROM evidence WHERE session=? AND num=?");
+    while (find.step()) {
+        hits.push_back({{"session",find.text(0)}, {"exchange",sqlite3_column_int64(find.stmt,1)},
                                         {"snippet",excerpt(find.text(2),300)}});
+        refs.bind(1,find.text(0)); refs.bind(2,find.text(1));
+        while (refs.step()) hits.back()["workspace"] = Json::parse(refs.text(0));
+    }
     return hits;
 }
 Json search_history(const fs::path& home, const fs::path& cwd, const std::string& query) {

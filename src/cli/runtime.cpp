@@ -37,7 +37,7 @@ std::string describe_runtime(const Options& o, const Args& args, const fs::path&
         source, o.control_window ? "fixed" : o.paper ? "editable native array" : "editable items object",
         o.paper ? "" : " + description", o.control_window ? " + view_image" : "", prefix,
         !o.paper && trim > 0 ? std::to_string(trim) + " tokens" : "off", o.paper ? "off" : recall,
-        !o.paper && !args.no_snapshots ? "on" : "off", o.control_window ? "90% control" : "manual",
+        !o.paper && !args.no_snapshots ? (args.git_snapshots ? "on + Git" : "on") : "off", o.control_window ? "90% control" : "manual",
         o.control_window ? "host only" : "model-visible");
 }
 

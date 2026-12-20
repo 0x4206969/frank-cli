@@ -7,6 +7,7 @@
 #include "cli/history.hpp"
 #include "win32/files.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <windows.h>
 
 namespace {
@@ -54,6 +55,115 @@ TEST_CASE_METHOD(Project,"Workspace undo and redo survive restart and preserve b
     auto ws = open();
     auto p = ws.save("before"); atomic_write(file,"new direction"); ws.finish(p);
     CHECK_THROWS(ws.undo(1,true,yes));
+}
+
+TEST_CASE_METHOD(Project,"Selective restore rechecks all files after confirmation and preserves unrelated edits") {
+    auto ws = open();
+    auto name = utf8(file.filename());
+    atomic_write(file,"old");
+    auto p = ws.save();
+    atomic_write(file,"new");
+    atomic_write(cwd / "a","added");
+    ws.save();
+    atomic_write(cwd / "other","independent");
+    REQUIRE_THROWS(ws.restore_files(p.id,{name,"a"},[&](const Changes& list) {
+        CHECK(list.size() == 2);
+        atomic_write(file,"mine");
+        return true;
+    }));
+    CHECK(read_file(file) == "mine");
+    CHECK(read_file(cwd / "a") == "added");
+    CHECK(ws.snapshots().size() == 2);
+    REQUIRE_THROWS(ws.restore_files(p.id,{name},yes));
+    REQUIRE(ws.restore_files(p.id,{"a"},yes));
+    CHECK_FALSE(fs::exists(cwd / "a"));
+    CHECK(read_file(file) == "mine");
+    CHECK(read_file(cwd / "other") == "independent");
+    REQUIRE(ws.undo(1,false,yes));
+    CHECK(read_file(cwd / "a") == "added");
+}
+
+TEST_CASE_METHOD(Project,"Omissions are not deletions and later exclusions mask historical content") {
+    auto ws = open();
+    auto path = cwd / "sub" / "item";
+    ensure_dir(path.parent_path());
+    atomic_write(path,"v1");
+    auto first = ws.save();
+    atomic_write(cwd / ".fhwinignore","sub\n");
+    auto excluded = ws.save();
+    CHECK(ws.inventory(first.id).empty());
+    CHECK_THROWS(workspace_history(ws,{"show",first.id,"sub/item"},true,""));
+    CHECK(ws.diff(first.id).empty());
+    fs::remove(cwd / ".fhwinignore");
+    atomic_write(path,"v2");
+    auto last = ws.save();
+    CHECK(ws.historical(first.id,excluded.id,"","working","working").empty());
+    CHECK(ws.historical(excluded.id,last.id,"","working","working").empty());
+    CHECK(ws.historical(first.id,last.id,"","working","working").size() == 1);
+    CHECK_THROWS(ws.restore_files(excluded.id,{"sub/item"},yes));
+    CHECK_FALSE(ws.restore(excluded.id,yes));
+    CHECK(read_file(path) == "v2");
+}
+
+TEST_CASE_METHOD(Project,"Pre-manifest workspace indexes retain readable working files without inventing Git layers") {
+    atomic_write(file,"original");
+    auto p = open().save();
+    auto index = home / "workspaces" / digest(utf8(fs::canonical(cwd))) / "index.json";
+    auto json = Json::parse(read_file(index));
+    for (auto k : {"manifest","git","files","excluded","turn","before"}) json["points"][0].erase(k);
+    atomic_write(index,json.dump());
+    auto ws = open();
+    CHECK(ws.point(p.id).git.empty());
+    auto path = utf8(file.filename());
+    CHECK(workspace_history(ws,{"show",p.id,path},false,"") == "original");
+    CHECK_THROWS(workspace_history(ws,{"show",p.id,path,"--head"},false,""));
+    CHECK_THROWS(ws.historical(p.id,p.id,"","head","working"));
+    atomic_write(file,"later");
+    atomic_write(cwd / "unknown","keep");
+    ws.save();
+    CHECK_THROWS(ws.restore_files(p.id,{"unknown"},yes));
+    REQUIRE(ws.restore_files(p.id,{path},yes));
+    CHECK(read_file(cwd / "unknown") == "keep");
+    CHECK(read_file(file) == "original");
+}
+
+TEST_CASE_METHOD(Project,"Git capture rejects a branch switch between state reads") {
+    // Minimal unborn repository, no shell or test timing assumptions.
+    auto dir = cwd / ".git";
+    ensure_dir(dir); ensure_dir(dir / "objects"); ensure_dir(dir / "refs");
+    atomic_write(dir / "HEAD","ref: refs/heads/first\n");
+    GitReader git{find_bash({}).parent_path() / "git.exe",fs::canonical(cwd),home};
+    bool switched = false;
+    REQUIRE_THROWS_WITH(capture_git(git,{},0,[](auto&) { return true; },
+        [](std::string_view) { return std::string{}; },[&] {
+            atomic_write(dir / "HEAD","ref: refs/heads/second\n"); switched = true;
+        }),"Git changed during snapshot. Retry when idle.");
+    CHECK(switched);
+}
+
+TEST_CASE_METHOD(Project,"Memory evidence resolves an implementation after undo without recalling file contents") {
+    Config config;
+    config.opts.session = home / "sessions" / unique_id();
+    create_session(config,cwd,"seed");
+    Workspace ws(home,cwd,utf8(config.opts.session.filename()));
+    atomic_write(file,"baseline");
+    auto p = ws.save("before",3);
+    atomic_write(file,"temporary implementation");
+    ws.finish(p,5);
+    record_exchange(config,"ranking experiment",{"done","claimed shipped"},5,ws.evidence());
+    REQUIRE(ws.undo(1,false,yes));
+    auto recalled = recall_memory(home,cwd,"ranking",true);
+    REQUIRE(recalled.size() <= 2400);
+    CHECK(recalled.find("temporary implementation") == std::string::npos);
+    auto row = Json::parse(recalled);
+    CHECK(row.at("exchange") == 1);
+    auto& evidence = row.at("workspace");
+    CHECK(evidence.at("before") == p.id);
+    CHECK(evidence.at("changed_files") == 1);
+    auto after = evidence.at("after").get<std::string>();
+    CHECK(ws.point(after).turn == 5);
+    CHECK(workspace_history(ws,{"show",after,utf8(file.filename())},false,"") == "temporary implementation");
+    CHECK(read_file(file) == "baseline");
 }
 
 TEST_CASE_METHOD(Project,"Undo rejects external edits before touching any path, including changes during confirmation") {

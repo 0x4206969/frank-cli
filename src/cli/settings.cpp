@@ -89,6 +89,9 @@ Args parse(int argc, wchar_t** argv) {
         if (arg == "-h" || arg == "--help") { a.action = "help"; return a; }
         if (arg == "--version") { a.action = "version"; return a; }
         if (arg == "--home") a.home = widen(val());
+        else if (arg == "--json") a.json = true;
+        else if (a.action == "workspace") a.workspace_args.push_back(arg);
+        else if (arg == "--git-snapshots") a.git_snapshots = true;
         else if (arg == "--bash") a.bash = widen(val());
         else if (arg == "--direct-bash") a.direct_bash = true;
         else if (arg == "--api-base") a.flags["api_base"] = val();
@@ -118,7 +121,6 @@ Args parse(int argc, wchar_t** argv) {
         else if (arg == "--handoff") a.handoff = val();
         else if (arg == "--resume") a.resume = val();
         else if (arg == "--allow-host-exec") a.allow_exec = true;
-        else if (arg == "--json") a.json = true;
         else if (arg == "-p" || arg == "--print") {
             if (print) throw std::invalid_argument("Pass one task.");
             a.task = val();
@@ -130,7 +132,7 @@ Args parse(int argc, wchar_t** argv) {
                 a.login_method = val();
         } else if (arg == "search" && (a.action == "history" || a.action == "run")) {
             a.action = "search"; a.query = val();
-        } else if ((arg == "performance" || arg == "benchmark" || arg == "branch" || arg == "context" || arg == "history" || arg == "timeline" || arg == "doctor" || arg == "sessions" || arg == "trust" || arg == "untrust") && a.action == "run")
+        } else if ((arg == "workspace" || arg == "performance" || arg == "benchmark" || arg == "branch" || arg == "context" || arg == "history" || arg == "timeline" || arg == "doctor" || arg == "sessions" || arg == "trust" || arg == "untrust") && a.action == "run")
             a.action = arg;
         else throw std::invalid_argument("Unknown argument. Run fhwin --help for usage.");
     }
@@ -139,6 +141,8 @@ Args parse(int argc, wchar_t** argv) {
         throw std::invalid_argument("Cannot combine this command with task options.");
     if (a.direct_bash && a.action != "run" && a.action != "benchmark")
         throw std::invalid_argument("--direct-bash requires a task, interactive session or benchmark.");
+    if (a.git_snapshots && (a.no_snapshots || a.flags.value("paper",false) || a.action != "run"))
+        throw std::invalid_argument("--git-snapshots requires normal workspace snapshots.");
     if (((a.no_snapshots || a.no_project_context) && a.action != "run") || (a.baseline && a.benchmark_check) ||
         ((a.baseline || a.benchmark_check) && a.action != "benchmark"))
         throw std::invalid_argument("Invalid snapshot or benchmark option.");

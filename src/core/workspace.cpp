@@ -7,7 +7,6 @@
 
 namespace fh {
 namespace {
-constexpr size_t max_file = 16 << 20, max_total = 256 << 20;
 using Names = std::set<std::string>;
 std::string lower(std::string s) {
     for (char& c : s) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
@@ -71,7 +70,7 @@ bool hash_ok(const std::string& key) {
 // device/ADS names, traversal, Win32 normalization and ignored path components.
 fs::path checked_path(const std::string& name, const Names& ignored) {
     auto rel = fs::path(widen(name));
-    if (rel.empty() || rel.has_root_path() || name.find_first_of("\\:<>\"|?*") != name.npos ||
+    if (rel.empty() || rel.has_root_path() || std::any_of(name.begin(),name.end(),[](unsigned char c){ return c < 32; }) || name.find_first_of("\\:<>\"|?*") != name.npos ||
         name.find('\0') != name.npos || utf8(rel) != name) throw std::runtime_error("Invalid snapshot path.");
     for (auto& part : rel) {
         auto s = utf8(part);
@@ -114,7 +113,7 @@ fs::path verify(const fs::path& root, const fs::path& rel, const std::string& ex
     auto a = attributes(path);
     if (a == INVALID_FILE_ATTRIBUTES ? !expected.empty() :
         (expected.empty() || (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY)) ||
-         fs::hard_link_count(path) != 1 || fs::file_size(path) > max_file || digest(read_file(path)) != expected))
+         fs::hard_link_count(path) != 1 || fs::file_size(path) > snapshot_file_limit || digest(read_file(path)) != expected))
         throw std::runtime_error("Workspace conflict: " + utf8(rel));
     return path;
 }
@@ -129,9 +128,12 @@ struct Workspace::Lock {
     ~Lock() { CloseHandle(h); }
 };
 
-Workspace::Workspace(const fs::path& home, const fs::path& cwd, std::string session)
-    : root_(local_path(fs::canonical(cwd))), session_(std::move(session)) {
+Workspace::Workspace(const fs::path& home, const fs::path& cwd, std::string session,
+                     fs::path git_bash, bool read_only)
+    : root_(local_path(fs::canonical(cwd))), git_bash_(std::move(git_bash)), session_(std::move(session)) {
     if (root_ == root_.root_path()) throw std::runtime_error("Select a project, not the entire drive.");
+    for (auto& part : root_) if (lower(utf8(part)) == ".git")
+        throw std::runtime_error("Do not snapshot inside a Git metadata directory.");
     for (auto p = fs::canonical(home);; p = p.parent_path()) {
         if (fs::equivalent(p, root_)) throw std::runtime_error("Put --home outside the workspace.");
         if (p == p.root_path()) break;
@@ -141,9 +143,19 @@ Workspace::Workspace(const fs::path& home, const fs::path& cwd, std::string sess
         if (p == p.root_path()) break;
     }
     auto key = digest(utf8(root_));
-    lock_ = std::make_unique<Lock>(home / "locks" / (key + ".workspace"));
     dir_ = home / "workspaces" / key;
-    ensure_dir(dir_.parent_path()); ensure_dir(dir_); ensure_dir(dir_ / "objects");
+    if (!read_only) {
+        lock_ = std::make_unique<Lock>(home / "locks" / (key + ".workspace"));
+        ensure_dir(dir_.parent_path()); ensure_dir(dir_); ensure_dir(dir_ / "objects");
+    } else {
+        // Readers may run inside the agent's Bash job while it holds the lock.
+        // index.json is atomically published and its objects are immutable.
+        for (auto path : {dir_.parent_path(), dir_, dir_ / "objects"}) {
+            if (!fs::exists(path)) return;
+            if (attributes(path) & FILE_ATTRIBUTE_REPARSE_POINT || fs::canonical(path) != path)
+                throw std::runtime_error("Unsafe history storage.");
+        }
+    }
     auto path = dir_ / "index.json";
     if (!fs::exists(path)) return;
     auto index = Json::parse(read_file(path));
@@ -173,6 +185,7 @@ std::string Workspace::contents(const std::string& key) const {
 }
 
 Workspace::Tree Workspace::scan() const {
+    if (!lock_) throw std::logic_error("History is read only.");
     // The shell ran between scans. Refuse replaced directories before reading
     // project bytes or writing any more objects.
     for (auto path : {root_, dir_.parent_path(), dir_, dir_ / "objects"}) {
@@ -184,25 +197,31 @@ Workspace::Tree Workspace::scan() const {
     Tree tree;
     size_t total = 0;
     skipped_ = 0;
+    omitted_.clear();
+    auto omit = [&](const fs::path& path) {
+        if (++skipped_ > snapshot_count_limit) throw std::runtime_error("Too many excluded entries.");
+        omitted_.insert(digest(lower(utf8(path.lexically_relative(root_)))));
+    };
     for (fs::recursive_directory_iterator it(root_), end; it != end; ++it) {
         const auto& p = it->path();
         auto a = attributes(p);
         if (a == INVALID_FILE_ATTRIBUTES) throw std::runtime_error("Workspace changed while scanning.");
         if (exclude(utf8(p.filename()), ignored) || (a & FILE_ATTRIBUTE_REPARSE_POINT)) {
-            it.disable_recursion_pending(); ++skipped_; continue;
+            it.disable_recursion_pending(); omit(p); continue;
         }
         if (a & FILE_ATTRIBUTE_DIRECTORY) continue;
         auto name = utf8(p.lexically_relative(root_));
         checked_path(name, ignored);
         auto size = fs::file_size(p);
-        if (size > max_file || fs::hard_link_count(p) != 1) { ++skipped_; continue; }
-        if ((total += size) > max_total || tree.size() >= 50000)
+        if (size > snapshot_file_limit || fs::hard_link_count(p) != 1) { omit(p); continue; }
+        if ((total += size) > snapshot_total_limit || tree.size() >= snapshot_count_limit)
             throw std::runtime_error("Snapshot limit exceeded. Add folder names to .fhwinignore.");
         auto data = read_file(p);
         if (data.size() != size) throw std::runtime_error("Workspace changed while scanning.");
-        if (sensitive(data)) { ++skipped_; continue; }
+        if (sensitive(data)) { omit(p); continue; }
         tree.emplace(name, put(data));
     }
+    bytes_ = total;
     return tree;
 }
 Workspace::Tree Workspace::load(size_t i) const {
@@ -223,26 +242,83 @@ size_t Workspace::lookup(std::string_view prefix) const {
     if (found == points_.size()) throw std::invalid_argument("Unknown snapshot ID.");
     return found;
 }
-Checkpoint Workspace::remember(const Tree& tree, std::string kind) {
-    points_.push_back({unique_id(), put(Json(tree).dump()), session_, std::move(kind), unix_ms()});
-    return points_.back();
+namespace {
+bool blocked(const Names& omitted, const std::string& name) {
+    if (omitted.empty()) return false;
+    for (auto path = fs::path(widen(name)); !path.empty(); path = path.parent_path())
+        if (omitted.contains(digest(lower(utf8(path))))) return true;
+    return false;
 }
-Checkpoint Workspace::save(std::string kind) {
-    auto point = remember(scan(), std::move(kind));
+// Do not infer a creation/deletion when one side was outside coverage.
+// This also keeps an omitted file out of a future undo step.
+Changes covered(Changes changes, const Names& before, const Names& after, const Names& ignored = {}) {
+    std::erase_if(changes,[&](const Change& ch) {
+        if (!ignored.empty()) {
+            for (auto& part : fs::path(widen(ch.name))) if (ignored.contains(lower(utf8(part)))) return true;
+        }
+        return (ch.before.empty() && blocked(before,ch.name)) || (ch.after.empty() && blocked(after,ch.name));
+    });
+    return changes;
+}
+bool checkout(const fs::path& root) {
+    for (auto p = root;; p = p.parent_path()) {
+        if (fs::exists(p / ".git")) return true;
+        if (p == p.root_path()) return false;
+    }
+}
+}
+Checkpoint Workspace::remember(const Tree& tree, std::string kind, int64_t turn, std::string before) {
+    Checkpoint p;
+    p.id = unique_id(); p.tree = put(Json(tree).dump()); p.session = session_;
+    p.kind = std::move(kind); p.time_ms = unix_ms(); p.files = tree.size(); p.excluded = static_cast<int64_t>(skipped_);
+    p.turn = turn; p.before = std::move(before);
+    Json extra = {{"schema",2},{"omitted",omitted_}};
+    if (!git_bash_.empty()) {
+        p.git = {{"available",false}};
+        if (checkout(root_)) {
+            auto ignored = exclusions(root_);
+            auto omitted = omitted_;
+            auto eligible = [&](const std::string& name) {
+                try { checked_path(name,ignored); } catch (const std::runtime_error&) { return false; }
+                return !blocked(omitted,name);
+            };
+            auto store = [&](std::string_view bytes) { return sensitive(bytes) ? std::string{} : put(bytes); };
+            auto verify_capture = [&] {
+                if (scan() != tree || omitted != omitted_ || ignored != exclusions(root_))
+                    throw std::runtime_error("Workspace changed during Git capture. Retry when idle.");
+            };
+            auto bin = git_bash_.parent_path();
+            auto native = bin.parent_path() / "mingw64/bin/git.exe";
+            GitReader git{fs::is_regular_file(native) ? native : bin / "git.exe",root_,dir_};
+            auto result = capture_git(git,tree,bytes_,eligible,store,verify_capture);
+            p.git = std::move(result.summary);
+            extra["files"] = std::move(result.files);
+        }
+    }
+    if (extra.contains("files") || !omitted_.empty()) p.manifest = put(extra.dump());
+    points_.push_back(p);
+    return p;
+}
+Checkpoint Workspace::save(std::string kind, int64_t turn) {
+    auto point = remember(scan(), std::move(kind), turn);
     publish();
+    if (point.kind == "before") evidence_ = {{"before",point.id}};
     return point;
 }
-Changes Workspace::finish(const Checkpoint& before) {
+Changes Workspace::finish(const Checkpoint& before, int64_t turn) {
     auto i = lookup(before.id);
     auto after = scan();
-    auto changes = compare(load(i), after);
-    remember(after, "after");
+    auto changes = covered(compare(load(i), after),omissions(i),omitted_);
+    auto end = remember(after, "after", turn, before.id);
     if (!changes.empty()) {
         steps_.resize(cursor_);
         steps_.emplace_back(i, points_.size()-1);
         ++cursor_;
     }
     publish();
+    evidence_ = {{"before",before.id},{"after",end.id},{"changed_files",changes.size()}};
+    if (!end.git.value("head","").empty()) evidence_["commit"] = end.git.at("head");
+    if (before.git.value("partial",false) || end.git.value("partial",false)) evidence_["partial_git"] = true;
     return changes;
 }
 Changes Workspace::compare(const Tree& from, const Tree& to) {
@@ -256,15 +332,114 @@ Changes Workspace::compare(const Tree& from, const Tree& to) {
     return changes;
 }
 Changes Workspace::diff(std::string_view selector) const {
-    if (!selector.empty() && selector != "all") return compare(load(lookup(selector)), scan());
+    auto disk = [&](size_t i) {
+        auto current = scan();
+        return covered(compare(load(i),current),omissions(i),omitted_,exclusions(root_));
+    };
+    if (!selector.empty() && selector != "all") return disk(lookup(selector));
     for (size_t n = 0; n < points_.size(); ++n) {
         auto i = selector == "all" ? n : points_.size()-1-n;
         if (!session_.empty() && points_[i].session != session_) continue;
-        if (selector == "all" && points_[i].kind == "before") return compare(load(i), scan());
+        if (selector == "all" && points_[i].kind == "before") return disk(i);
         if (selector.empty() && i && points_[i].kind == "after" && points_[i-1].kind == "before")
-            return compare(load(i-1), load(i));
+            return covered(compare(load(i-1),load(i)),omissions(i-1),omissions(i),exclusions(root_));
     }
     throw std::runtime_error("No matching request snapshots.");
+}
+
+Json Workspace::manifest(size_t i) const {
+    auto& hash = points_.at(i).manifest;
+    if (hash.empty()) return Json::object();
+    auto data = Json::parse(contents(hash));
+    if (data.at("schema") != 2) throw std::runtime_error("Unknown workspace manifest version.");
+    return data;
+}
+Names Workspace::omissions(size_t i) const {
+    auto data = manifest(i);
+    return data.value("omitted",Names{});
+}
+Json Workspace::inventory(std::string_view id) const {
+    return read_inventory(lookup(id));
+}
+Json Workspace::read_inventory(size_t i, Names* omitted) const {
+    auto data = manifest(i);
+    if (omitted) *omitted = data.value("omitted",Names{});
+    auto files = data.contains("files") ? std::move(data["files"]) : Json::object();
+    for (auto& [name,key] : load(i)) files[name]["working"] = {{"hash",key}};
+    // A project may have tightened .fhwinignore since capture. Apply the
+    // current policy to every historical layer, including rename references.
+    auto ignored = exclusions(root_);
+    auto allowed = [&](const std::string& name) {
+        auto rel = checked_path(name,{});
+        for (auto& part : rel) if (ignored.contains(lower(utf8(part)))) return false;
+        return true;
+    };
+    for (auto it = files.begin(); it != files.end();) {
+        if (!allowed(it.key())) { it = files.erase(it); continue; }
+        for (auto field : {"renamed_from","renamed_to"})
+            if (it->contains(field) && !allowed(it->at(field).get<std::string>())) it->erase(field);
+        ++it;
+    }
+    return files;
+}
+Changes Workspace::historical(std::string_view a, std::string_view b, const std::string& path,
+                              const std::string& from, const std::string& to) const {
+    if (!path.empty()) checked_path(path,exclusions(root_));
+    auto select = [&](std::string_view id, const std::string& layer, Names& omitted) {
+        auto i = lookup(id);
+        if (layer != "working" && !points_[i].git.value("available",false))
+            throw std::runtime_error("No Git evidence in that snapshot.");
+        auto files = read_inventory(i,&omitted);
+        Tree tree;
+        for (auto& [name,file] : files.items()) {
+            if (!path.empty() && path != name) continue;
+            if (layer == "staged" && file.value("index_change","") == "U")
+                throw std::runtime_error("Unmerged index: select base, ours or theirs.");
+            if (!file.contains(layer)) continue;
+            auto& obj = file.at(layer);
+            if (!obj.contains("hash")) throw std::runtime_error("Unavailable file version: " + name);
+            tree[name] = obj.at("hash").get<std::string>();
+        }
+        return tree;
+    };
+    Names left, right;
+    auto changes = compare(select(a,from,left),select(b,to,right));
+    return covered(std::move(changes),left,right);
+}
+Json Workspace::file_history(const std::string& name) const {
+    checked_path(name,exclusions(root_));
+    Json rows = Json::array(), previous;
+    for (size_t i = 0; i < points_.size(); ++i) {
+        auto& p = points_[i];
+        auto files = read_inventory(i);
+        Json file = files.contains(name) ? std::move(files.at(name)) : Json(nullptr);
+        if (file == previous) continue;
+        rows.push_back({{"id",p.id},{"session",p.session},{"time_ms",p.time_ms},{"kind",p.kind},
+                        {"file",file},{"change",file.is_null() ? "absent or excluded" : previous.is_null() ? "first seen" : "changed"}});
+        previous = std::move(file);
+    }
+    return rows;
+}
+bool Workspace::restore_files(std::string_view id, const std::vector<std::string>& names, const Confirm& confirm) {
+    if (names.empty() || points_.empty()) throw std::invalid_argument("Select one or more files.");
+    auto i = lookup(id);
+    auto saved = load(i), base = load(points_.size()-1), current = scan(), target = current;
+    auto ignored = exclusions(root_);
+    auto skipped = omissions(i);
+    auto value = [](const Tree& t, const std::string& name) { return t.contains(name) ? t.at(name) : std::string{}; };
+    for (auto& name : names) {
+        checked_path(name,ignored);
+        if (blocked(skipped,name) || blocked(omitted_,name)) throw std::runtime_error("File was excluded: " + name);
+        auto wanted = value(saved,name), disk = value(current,name);
+        if (wanted.empty() && disk.empty()) throw std::invalid_argument("No such captured or current file: " + name);
+        if (wanted.empty() && points_[i].excluded < 0)
+            throw std::runtime_error("Cannot verify absence in a legacy snapshot: " + name);
+        if (disk == wanted) continue;
+        if (disk != value(base,name)) throw std::runtime_error("Workspace conflict: " + name + ". Independent changes retained.");
+        if (wanted.empty()) target.erase(name);
+        else target[name] = wanted;
+    }
+    return apply(current,target,cursor_,true,confirm);
 }
 
 bool Workspace::undo(size_t count, bool redo, const Confirm& confirm) {
@@ -278,7 +453,7 @@ bool Workspace::undo(size_t count, bool redo, const Confirm& confirm) {
     while (count--) {
         auto [a,b] = steps_.at(redo ? cursor++ : --cursor);
         if (!redo) std::swap(a,b);
-        for (auto& ch : compare(load(a), load(b))) {
+        for (auto& ch : covered(compare(load(a), load(b)),omissions(a),omissions(b))) {
             auto it = target.find(ch.name);
             if ((it == target.end() ? "" : it->second) != ch.before)
                 throw std::runtime_error("Workspace conflict: " + ch.name + ". Independent changes retained.");
@@ -289,8 +464,14 @@ bool Workspace::undo(size_t count, bool redo, const Confirm& confirm) {
     return apply(current, target, cursor, false, confirm);
 }
 bool Workspace::restore(std::string_view prefix, const Confirm& confirm) {
-    auto target = load(lookup(prefix));
-    return apply(scan(), target, cursor_, true, confirm);
+    auto i = lookup(prefix);
+    auto target = load(i);
+    auto current = scan();
+    auto skipped = omissions(i);
+    // An exclusion at capture is not evidence that the file didn't exist.
+    for (auto& [name,key] : current)
+        if (!target.contains(name) && blocked(skipped,name)) target[name] = key;
+    return apply(current, target, cursor_, true, confirm);
 }
 
 bool Workspace::apply(const Tree& from, const Tree& to, size_t cursor, bool restoring, const Confirm& confirm) {
@@ -324,12 +505,15 @@ bool Workspace::apply(const Tree& from, const Tree& to, size_t cursor, bool rest
     size_t written = 0;
     try {
         for (auto& ch : changes) { replace(ch, false); ++written; }
+        if (scan() != to) throw std::runtime_error("Workspace changed while applying recovery.");
+        // The post-write Git scan can fail. Don't touch the undo stack until
+        // that checkpoint is complete.
+        remember(to, restoring ? "restore" : cursor < cursor_ ? "undo" : "redo");
         if (restoring) {
             steps_.resize(cursor_);
-            steps_.emplace_back(points_.size()-1, points_.size());
+            steps_.emplace_back(points_.size()-2, points_.size()-1);
             ++cursor;
         }
-        remember(to, restoring ? "restore" : cursor < cursor_ ? "undo" : "redo");
         cursor_ = cursor;
         publish();
     } catch (...) {

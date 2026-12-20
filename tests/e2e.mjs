@@ -218,10 +218,14 @@ try {
   assert.deepEqual(saved.map(r => r.task), ["seed", "edit me Ω", "Read the count", "recover"]);
   assert.equal(saved[0].reply, "OLD_MARKER"); // independent of transcript edits
   assert.equal(saved[2].reply, "one line Ω");
+  assert.equal(saved[2].workspace.before,events.find(e=>e.type==="snapshot").id);
+  assert.equal(saved[2].workspace.after,events.find(e=>e.type==="workspace").after);
+  assert.equal(saved[2].workspace.changed_files,0);
   assert.ok(!JSON.stringify(saved).includes("Working directory:"));
   const hits = lines((await run(["history", "search", "one line Ω", "--json"])).stdout);
   assert.equal(hits[0].session, id);
   assert.equal(hits[0].exchange, 3);
+  assert.deepEqual(hits[0].workspace,saved[2].workspace);
   assert.match(hits[0].snippet, /one line Ω/);
   assert.equal((await run(["history", "search", '" OR "', "--json"])).stdout, "");
   const change = JSON.parse(read(file));
@@ -406,6 +410,20 @@ try {
     const f = path.join(home, name);
     if (fs.statSync(f).isFile()) assert.ok(!read(f).includes(key), name);
   }
+  // The writer holds the lock for this entire exchange. Bash must be able to
+  // read the published before checkpoint, never a partial after checkpoint.
+  answer(call("ws_probe", "fh-history snapshots --session current --json && printf evidence > observed.txt"));
+  answer(reply("workspace probe verified"));
+  const probe = lines((await run([...flags,"--git-snapshots","--json","-p","workspace probe"])).stdout);
+  const before = probe.find(e=>e.type==="snapshot").id;
+  const output = probe.find(e=>e.type==="tool_end").result;
+  assert.ok(output.includes(before), output);
+  const observed = probe.find(e=>e.type==="workspace");
+  assert.equal(observed.files,1);
+  const hit = lines((await run(["history","search","workspace probe verified","--json"])).stdout)[0];
+  assert.equal(hit.workspace.after,observed.after);
+  assert.equal(JSON.parse((await run(["workspace","show",observed.after,"observed.txt","--json"])).stdout).text,"evidence");
+  assert.equal(JSON.parse((await run(["workspace","changes","--session",hit.session,"--json"])).stdout).path,"observed.txt");
   assert.equal(queue.length, 0);
   console.log("CLI end-to-end passed (" + requests.length + " loopback requests).");
 } finally {

@@ -45,7 +45,7 @@ struct IShell {
 
 fs::path find_bash(const fs::path& explicit_path);
 std::unique_ptr<IShell> make_shell(const fs::path& bash, const fs::path& cwd,
-                                   const fs::path& session, const std::string& key_env, bool direct = false);
+                                   const fs::path& session, const std::string& key_env, bool direct = false, bool history = false);
 
 struct IProvider {
     virtual ~IProvider() = default;

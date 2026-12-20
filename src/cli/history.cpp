@@ -75,10 +75,12 @@ void import_history(const fs::path& dir) {
     atomic_write(archive(dir), data);
 }
 
-void record_exchange(const Config& cfg, const std::string& task, const Result& result, int64_t turn) {
+void record_exchange(const Config& cfg, const std::string& task, const Result& result, int64_t turn, const Json& evidence) {
     const auto& o = cfg.opts;
-    append_log(archive(o.session), {{"time_ms", unix_ms()}, {"turn", turn}, {"model", o.model},
-        {"thinking", o.thinking}, {"task", task}, {"reply", result.summary}, {"status", result.status}});
+    Json row = {{"time_ms", unix_ms()}, {"turn", turn}, {"model", o.model},
+        {"thinking", o.thinking}, {"task", task}, {"reply", result.summary}, {"status", result.status}};
+    if (evidence.is_object()) row["workspace"] = evidence;
+    append_log(archive(o.session), row);
 }
 
 void restart_host(const Args& a, const fs::path& cwd, std::string target, const std::string& session, bool handshake) {
@@ -94,6 +96,7 @@ void restart_host(const Args& a, const fs::path& cwd, std::string target, const 
     if (!session.empty()) command += L" --resume " + quote(widen(session));
     else command += L" --new";
     if (a.no_project_context) command += L" --no-project-context";
+    if (a.git_snapshots) command += L" --git-snapshots";
     if (a.no_snapshots) command += L" --no-snapshots";
     if (a.direct_bash) command += L" --direct-bash";
     if (!a.bash.empty()) command += L" --bash " + quote(a.bash.native());

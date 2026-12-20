@@ -193,7 +193,7 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
     Checkpoint before;
     if (workspace) {
         timeline.begin("workspace_before");
-        before = workspace->save("before");
+        before = workspace->save("before",meta.value("turn",int64_t{}));
         timeline.end();
         if (emit) emit({{"type", "snapshot"}, {"id",before.id}, {"excluded",workspace->skipped()}});
     }
@@ -213,9 +213,9 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
         if (workspace) {
             timeline.begin("workspace_after");
             try {
-                auto changes = workspace->finish(before);
+                auto changes = workspace->finish(before,meta.value("turn",int64_t{}));
                 timeline.end();
-                if (emit) emit({{"type","workspace"}, {"snapshot",before.id}, {"files",changes.size()},
+                if (emit) emit({{"type","workspace"}, {"snapshot",before.id}, {"after",workspace->snapshots().back().id}, {"files",changes.size()},
                                 {"excluded",workspace->skipped()}});
             } catch (const std::exception& e) {
                 timeline.end("error");

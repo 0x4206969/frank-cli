@@ -13,7 +13,7 @@ void print(std::wstring_view text) {
     WriteConsoleW(output(), text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
 }
 constexpr std::wstring_view commands[] = {L"/help", L"/context", L"/history", L"/handoff", L"/restart", L"/update", L"/improve", L"/memory", L"/browse", L"/theme", L"/resume", L"/sessions", L"/login", L"/logout", L"/model", L"/new",
-    L"/branch", L"/snapshot", L"/snapshots", L"/changes", L"/review", L"/diff", L"/undo", L"/redo", L"/restore",
+    L"/branch", L"/snapshot", L"/snapshots", L"/filehistory", L"/changes", L"/review", L"/diff", L"/undo", L"/redo", L"/restore",
     L"/prompt", L"/runtime", L"/performance", L"/persist", L"/quit", L"/status", L"/thinking", L"/timeline", L"/tools", L"/trust"};
 std::wstring paste() {
     if (!OpenClipboard(nullptr)) return {};

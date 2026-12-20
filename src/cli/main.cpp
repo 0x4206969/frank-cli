@@ -34,6 +34,8 @@ constexpr auto help = R"(fhwin  Native Windows coding agent
   fhwin sessions                    List resumable sessions for this directory
   fhwin context [--resume ID]       Inspect saved context (also --json)
   fhwin history [--resume ID]       Show saved exchanges (also --json)
+  fhwin workspace snapshots|files|show|diff|filehistory|changes [--json]
+                                    Inspect this project's saved evidence offline
   fhwin history search "phrase"      Search local exchanges across this project
   fhwin branch [--resume ID]         Fork a session without changing project files
   fhwin performance [--resume ID]    Aggregate action timings and usage
@@ -45,6 +47,7 @@ constexpr auto help = R"(fhwin  Native Windows coding agent
   fhwin                             Start an interactive session (/help for controls)
 
   --no-project-context              Omit working directory and project files from the first message
+  --git-snapshots                   Add Git HEAD/index evidence and fh-history in Bash
   --no-snapshots                    Skip automatic workspace recovery for this run
   --allow-host-exec                 Allow host commands for this invocation
   --paper                           Appendix B runtime (fresh -p recommended)
@@ -284,10 +287,15 @@ constexpr auto commands = R"(  /model [ID]           Choose a model; /model defa
   /context recall ID N  Restore one trimmed output by snapshot and item index
   /context history      List snapshots; /context restore ID loads one
   /snapshot  /snapshots  Save or browse project checkpoints
+  /snapshot git          Save with Git evidence (also --git-snapshots)
+  /snapshot files ID     List saved paths and changes
+  /snapshot show ID PATH [--head|--staged|--working|--base|--ours|--theirs] [--lines N:M]
+  /filehistory PATH      Browse changes to a saved path
+  /diff A B [PATH]       Compare snapshots [--from STATE] [--to STATE]
   /diff [all|ID]         Review last request, session or checkpoint vs disk
   /changes  /review      File statistics or interactive diff
   /undo [N]  /redo [N]   Reverse/reapply project changes with confirmation
-  /restore ID            Preview and restore a full workspace checkpoint
+  /restore ID [PATH...]  Preview full or selected working-file restoration
   /branch                Fork this conversation; files are shared
   /performance           Session action totals and slowest steps
   /browse [sessions|diff|tools]  Filter, scroll and select; default conversation
@@ -336,6 +344,7 @@ void show_history(const Json& rows, std::string selection, bool json = false) {
         auto task = row.at("task").get<std::string>();
         write(std::format("  {} [{}] {}\n", i+1, row.value("status", ""), number ? task : excerpt(task, 100)),
               false, Ink::heading);
+        if (number && row.contains("workspace")) write("  Observed workspace: " + row.at("workspace").dump() + "\n");
         if (number) write(row.at("reply").get<std::string>() + "\n");
     }
 }
@@ -385,6 +394,16 @@ int run(Args& a, std::string& id) {
         return 0;
     }
     auto cwd = local_path(fs::canonical(fs::current_path()));
+    if (a.action == "workspace") {
+        auto scope = env("FHWIN_HISTORY_PROJECT");
+        if (!scope.empty() && utf8(cwd) != scope) throw std::runtime_error("Use fh-history from the active project directory.");
+        auto session = fs::path(widen(env("FREEHAND_SESSION")));
+        auto current = scope.empty() ? std::string{} : utf8(session.filename());
+        if (!scope.empty() && a.home != session.parent_path().parent_path()) throw std::runtime_error("History home mismatch.");
+        Workspace reader(a.home,cwd,current,{},true);
+        write(workspace_history(reader,a.workspace_args,a.json,current));
+        return 0;
+    }
     if (a.action == "doctor") { doctor(a, cwd); return 0; }
     private_home(a.home);
     if (a.action == "trust") return confirm_trust(a.home, cwd) ? 0 : 2;
@@ -754,10 +773,11 @@ int run(Args& a, std::string& id) {
                     show_search(a,cwd,arg.size() > 7 ? arg.substr(7) : "");
                     continue;
                 }
-                if (cmd == "/snapshot" || cmd == "/snapshots" || cmd == "/restore" || cmd == "/undo" || cmd == "/redo" ||
+                if (cmd == "/snapshot" || cmd == "/filehistory" || cmd == "/snapshots" || cmd == "/restore" || cmd == "/undo" || cmd == "/redo" ||
                     cmd == "/changes" || cmd == "/review" || cmd == "/diff") {
                     auto current = store ? id : a.cont || !a.resume.empty() ? select_session(a,cwd).id : std::string{};
-                    Workspace workspace(a.home,cwd,current);
+                    bool git = a.git_snapshots || (cmd == "/snapshot" && arg == "git");
+                    Workspace workspace(a.home,cwd,current,git ? configured_bash(a) : fs::path{});
                     workspace_command(workspace,cmd,arg,[](std::string_view text, Ink ink) { write(std::string(text),true,ink); },line);
                     continue;
                 }
@@ -1005,7 +1025,8 @@ int run(Args& a, std::string& id) {
                 cfg.opts.auto_trim_tokens = prefs.value("auto_trim_tokens", 0LL);
                 provider = cfg.opts.chatgpt ? plan_provider(a.home, cfg.profile)
                                             : make_provider(cfg.base, std::move(cfg.api_key), cfg.opts.api);
-                shell = make_shell(cfg.bash, cwd, info.dir, cfg.key_env, a.direct_bash);
+                if (cfg.opts.paper && a.git_snapshots) throw std::invalid_argument("No Git snapshots in paper mode.");
+                shell = make_shell(cfg.bash, cwd, info.dir, cfg.key_env, a.direct_bash, a.git_snapshots);
                 if (!resume) {
                     auto first_task = (cfg.opts.paper || a.no_project_context) ? a.task : with_project_context(cwd, a.task, project_trusted);
                     create_session(cfg, cwd, a.task);
@@ -1024,7 +1045,7 @@ int run(Args& a, std::string& id) {
                     "  Manage usage at https://chatgpt.com/settings/usage\n", true);
             }
             std::unique_ptr<Workspace> workspace;
-            if (!cfg.opts.paper && !a.no_snapshots) workspace = std::make_unique<Workspace>(a.home,cwd,id);
+            if (!cfg.opts.paper && !a.no_snapshots) workspace = std::make_unique<Workspace>(a.home,cwd,id,a.git_snapshots ? cfg.bash : fs::path{});
             if (ui) { footer.hide(); footer.show("Thinking | " + status(), true); }
             std::function<std::string()> retrieve;
             if (recall != "off") retrieve = [&] {
@@ -1040,7 +1061,8 @@ int run(Args& a, std::string& id) {
             auto result = submit(cfg.opts, a.task, *store, *provider, *shell, interrupts.token(), emit,
                 [&](std::string_view text) { footer.hide(); if (live) reply.finish(text); flush_timings(); }, workspace.get(),retrieve);
             footer.hide();
-            try { record_exchange(cfg, original_task, result, store->meta().value("turn", int64_t{})); }
+            try { record_exchange(cfg, original_task, result, store->meta().value("turn", int64_t{}),
+                                  workspace ? workspace->evidence() : Json(nullptr)); }
             catch (const std::runtime_error&) { write("History archive write failed; session checkpoint retained.\n", true, Ink::warning); }
             append_log(info.dir / "log/journal.jsonl", {{"type", "finish"}, {"status", result.status}, {"time_ms", unix_ms()}});
             if (live && result.exit_code()) reply.finish();
