@@ -35,13 +35,16 @@ def execute(driver,jobs,timeout):
             raw=proc.stdout.read()
             if proc.wait()!=0: raise ValueError('driver error')
             data=json.loads(raw)
-            for k in ('agent','suite','task','model','round'):
+            identity=('agent','suite','task','model','round')
+            if 'suite_sha256' in job: identity+=('suite_sha256','reasoning')
+            for k in identity:
                 if job[k]!=data[k]: raise ValueError(f'wrong {k} returned by benchmark driver')
             if not 0 <= data['score_pp'] <= 100 or not 0 <= data['net_us'] < float('inf') or not data['status']:
                 raise ValueError('invalid official score or timing')
             # Keep credentials, raw prompts and private transcripts out of the result set.
             fields=('group','suite','model','task','round','agent','version','status','score_pp','partial_credit_pp',
-                    'net_us','aligned_us','cost','turns','edits','input_tokens','output_tokens','cached_tokens',
+                    'net_us','aligned_us','cost','pricing','turns','edits','input_tokens','output_tokens','cached_tokens',
+                    'tool_calls','unexpected_files','regressions','suite_sha256','reasoning',
                     'cache_write_tokens','exec_us','provider_us','wall_us','excluded_us')
             return {k:v for k,v in {**job,**data}.items() if k in fields}
         except BaseException:

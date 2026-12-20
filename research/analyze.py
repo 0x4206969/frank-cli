@@ -88,7 +88,11 @@ def aggregate(collection, weighted):
 
 def analyze(records, strict=False, boot=BOOT, perm=PERM, seed=SEED):
     cells = defaultdict(dict); rng = np.random.default_rng(seed)
+    price_cards = set()
     for row in records:
+        if row.get('cost') is not None:
+            price_cards.add(row.get('pricing','v1'))  # pre-versioned exports used v1
+            if len(price_cards)>1: raise ValueError('mixed cost pricing; re-export on a single rate card')
         key = (row['suite'],row['model'],row['agent']); trial = (row['task'],row['round'])
         if not all(isinstance(s,str) and s for s in (*key,row['task'])) or type(row['round'])!=int or row['round']<1:
             raise ValueError('invalid trial identity')
@@ -174,7 +178,7 @@ def analyze(records, strict=False, boot=BOOT, perm=PERM, seed=SEED):
         if checks[ASTRA,'codex'][0]!=checks[OPUS,'claude-code'][0]: raise ValueError('unmatched families')
         row,*_=inference(pooled,rng,boot,perm)
         row.update(agent='pooled');interactions.append(row)
-    return dict(seed=seed,bootstrap=boot,permutations=perm,strict=strict,rounds=report,
+    return dict(seed=seed,bootstrap=boot,permutations=perm,strict=strict,pricing=next(iter(price_cards),None),rounds=report,
                 paired=paired,aggregates=aggregates,interactions=interactions)
 
 

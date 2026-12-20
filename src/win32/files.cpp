@@ -1,6 +1,7 @@
 #include "win32/files.hpp"
 #include <windows.h>
 #include <objbase.h>
+#include <bcrypt.h>
 #include <sddl.h>
 #include <algorithm>
 #include <chrono>
@@ -65,6 +66,21 @@ std::string narrow(std::wstring_view text) {
 }
 
 std::string utf8(const fs::path& path) { return narrow(path.generic_wstring()); }
+
+std::string digest(std::string_view bytes) {
+    unsigned char hash[32];
+    if (bytes.size() > std::numeric_limits<ULONG>::max() ||
+        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),
+                   static_cast<ULONG>(bytes.size()), hash, sizeof(hash)) < 0)
+        throw std::runtime_error("Cannot compute content digest");
+    constexpr char digits[] = "0123456789abcdef";
+    std::string hex;
+    for (auto v : hash) {
+        hex += digits[v >> 4];
+        hex += digits[v & 15];
+    }
+    return hex;
+}
 
 std::string unique_id() {
     GUID id{};
@@ -144,7 +160,7 @@ std::string read_file(const fs::path& path) {
     return result;
 }
 
-void atomic_write(const fs::path& path, std::string_view data) {
+void atomic_write(const fs::path& path, std::string_view data, bool create_only) {
     const auto tmp = path.parent_path() / (unique_id() + ".tmp");
     File file(CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (file.value == INVALID_HANDLE_VALUE) fail(tmp);
@@ -158,6 +174,7 @@ void atomic_write(const fs::path& path, std::string_view data) {
                 if (GetLastError() != ERROR_FILE_NOT_FOUND) fail(path);
                 if (MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) return;
             } else {
+                if (create_only) throw std::runtime_error("File already exists: " + utf8(path));
                 if (attr & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
                     throw std::runtime_error("Unsafe session file: " + utf8(path));
                 if (ReplaceFileW(path.c_str(), tmp.c_str(), nullptr, 0, nullptr, nullptr)) return;

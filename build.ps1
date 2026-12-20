@@ -1,9 +1,10 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('windows', 'debug', 'continuity', 'context', 'paper')][string]$Preset = 'windows',
+    [ValidateSet('windows', 'debug', 'continuity', 'context', 'paper', 'recovery')][string]$Preset = 'windows',
     [ValidateRange(1, 64)][int]$Jobs = 4,
     [switch]$SkipTests,
-    [switch]$Package
+    [switch]$Package,
+    [ValidatePattern('^[0-9a-f]{32}$')][string]$LocalId
 )
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath $PSScriptRoot
@@ -22,12 +23,23 @@ try {
         throw 'Install vcpkg and set VCPKG_ROOT to its root folder.'
     }
     $testing = if ($SkipTests) { 'OFF' } else { 'ON' }
-    cmake --preset $Preset "-DBUILD_TESTING=$testing"
+    $dir = "out/$Preset"
+    $configure = @('--preset',$Preset,"-DBUILD_TESTING=$testing")
+    if ($LocalId) {
+        if ($SkipTests -or $Package -or $Preset -ne 'windows') { throw 'Local updates require a tested release build.' }
+        $dir = "out/local/$LocalId"
+        $configure += @('-B',$dir)
+        $deps = "$PSScriptRoot/out/windows/vcpkg_installed"
+        if ((Test-Path "$deps/x64-windows-static/share/catch2") -and (Test-Path "$deps/x64-windows-static/share/nlohmann_json")) {
+            $configure += @("-DVCPKG_INSTALLED_DIR=$deps",'-DVCPKG_MANIFEST_INSTALL=OFF')
+        }
+    }
+    cmake @configure
     if ($LASTEXITCODE) { throw 'CMake configure failed.' }
-    cmake --build --preset $Preset --parallel $Jobs
+    cmake --build $dir --parallel $Jobs
     if ($LASTEXITCODE) { throw 'Build failed.' }
     if (-not $SkipTests) {
-        ctest --preset $Preset --output-on-failure
+        ctest --test-dir $dir --no-tests=error --output-on-failure
         if ($LASTEXITCODE) { throw 'Tests failed.' }
     }
     if ($Package) {

@@ -2,6 +2,7 @@
 // The child sees an empty, disposable home and no provider configuration.
 #include <windows.h>
 #include <cstdio>
+#include <fstream>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -53,7 +54,7 @@ std::wstring screen() {
 int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     DWORD pid;
     if (GetConsoleProcessList(&pid, 1) != 1 || pid != GetCurrentProcessId()) return 2;
-    auto home = fs::current_path() / "data";
+    auto home = fs::current_path().parent_path() / "data";
     if ((!resume && fs::exists(home)) || !SetEnvironmentVariableW(L"FHWIN_HOME", home.c_str()) ||
         !SetEnvironmentVariableW(L"OPENAI_API_KEY", L"")) return 3;
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
@@ -63,6 +64,14 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     if (!base.empty()) {
         if (!base.starts_with(L"http://127.0.0.1:")) return 18;
         line += L" --allow-host-exec --api-base " + base;
+    }
+    Handle ready(nullptr,CloseHandle);
+    if (resume) {
+        std::wstring nonce = std::to_wstring(GetCurrentProcessId());
+        nonce.insert(0,32-nonce.size(),L'0');
+        ready.reset(CreateEventW(nullptr,TRUE,FALSE,(L"Local\\fhwin-" + nonce).c_str()));
+        if (!ready || GetLastError() == ERROR_ALREADY_EXISTS) return 45;
+        line += L" --handoff " + nonce;
     }
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -89,26 +98,68 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     };
 
     if (!expect(L"> ")) return 6;
+    if (resume && WaitForSingleObject(ready.get(),1000) != WAIT_OBJECT_0) return 46;
     if (!base.empty()) {
         if (!resume) {
+            if (!type_line(input, L"/runtime") || !expect(L"Microsoft FreeHand")) return 47;
+            if (!type_line(input, L"/prompt") || !expect(L"{transcript_path}")) return 48;
             if (!type_line(input, L"/model fixture") || !expect(L"Model: fixture")) return 19;
             if (!type_line(input, L"/thi\t high") || !expect(L"Thinking: high")) return 20;
             if (!type_line(input, L"/persist on") || !expect(L"Project persistence: on")) return 21;
             if (!type_line(input, L"line one\nline two") || !expect(L"STREAM_SUCCESS")) return 22;
         } else {
+            if (!type_line(input, L"/runtime") || !expect(L"legacy or custom")) return 49;
+            if (!type_line(input, L"/prompt") || !expect(L"saved console fixture")) return 50;
+            if (!type_line(input, L"/prompt migrate") || !expect(L"Type yes:") || !type_line(input,L"no")) return 51;
             if (!type_line(input, L"/context") || !expect(L"Working context:")) return 26;
             if (!type_line(input, L"/context snapshot") || !expect(L"Saved context:")) return 27;
             if (!type_line(input, L"/history 1") || !expect(L"STREAM_SUCCESS")) return 25;
             if (!type_line(input, L"followup") || !expect(L"RESUME_SUCCESS")) return 23;
+            if (!type_line(input, L"/prompt migrate") || !expect(L"Type yes:") ||
+                !type_line(input, L"yes") || !expect(L"Prompt migrated.")) return 52;
+            if (!type_line(input, L"/runtime") || !expect(L"Microsoft FreeHand")) return 53;
             if (!type_line(input, L"third task") || !expect(L"THIRD_SUCCESS")) return 28;
             if (!type_line(input, L"/context compact") || !expect(L"Type yes:")) return 29;
             if (!type_line(input, L"yes") || !expect(L"Summary installed")) return 30;
             if (!type_line(input, L"after summary") || !expect(L"AFTER_SUCCESS")) return 31;
+            if (!type_line(input, L"/performance") || !expect(L"Session performance:")) return 39;
+            if (!type_line(input, L"/history search followup") || !expect(L"[followup]")) return 40;
+            if (!type_line(input, L"/branch") || !expect(L"Branched to ")) return 41;
         }
         if (!type_line(input, L"/quit") || WaitForSingleObject(child.get(), 5000) != WAIT_OBJECT_0) return 24;
         if (resume) return 0;
-        return exercise(cli, base, true);
+        auto session = fs::directory_iterator(home / "sessions")->path();
+        std::ofstream(session / "prompt.md") << "saved console fixture";
+        int result = exercise(cli, base, true);
+        if (result) return result;
+        for (const auto& file : fs::directory_iterator(session / ".state")) {
+            if (file.path().filename().string().starts_with("prompt-")) {
+                std::string backup;
+                std::getline(std::ifstream(file.path()), backup);
+                return backup == "saved console fixture" ? 0 : 54;
+            }
+        }
+        return 55;
     }
+    if (!type_line(input,L"/theme") || !type_line(input,L"vio") || !expect(L"Theme: violet")) return 42;
+    if (!type_line(input,L"/memory save architecture decision") || !expect(L"Memory updated:")) return 43;
+    if (!type_line(input,L"/memory search architecture") || !expect(L"architecture decision")) return 44;
+    // Checkpoint and recovery are local commands: no login, trust or model needed.
+    if (!type_line(input, L"/snapshot") || !expect(L"Saved workspace: ") || !expect(L"excluded entries")) return 32;
+    auto buffer = screen();
+    auto pos = buffer.find(L"Saved workspace: ");
+    if (pos == buffer.npos) return 33;
+    auto point = buffer.substr(pos + std::wstring_view(L"Saved workspace: ").size(), 12);
+    std::ofstream("new.txt") << "preview";
+    if (!type_line(input,L"/diff " + point) || !expect(L"preview") || !type_line(input,L"q")) return 34;
+    if (!type_line(input,L"/restore " + point) || !expect(L"Type yes:") || !type_line(input,L"no") ||
+        !expect(L"No changes applied") || !fs::exists("new.txt")) return 35;
+    if (!type_line(input,L"/restore " + point) || !expect(L"Type yes:") || !type_line(input,L"yes") ||
+        !expect(L"Workspace updated") || fs::exists("new.txt")) return 36;
+    if (!type_line(input,L"/undo") || !expect(L"Type yes:") || !type_line(input,L"yes") ||
+        !expect(L"Workspace updated") || !fs::exists("new.txt")) return 37;
+    if (!type_line(input,L"/redo") || !expect(L"Type yes:") || !type_line(input,L"yes") ||
+        !expect(L"Workspace updated") || fs::exists("new.txt")) return 38;
     const auto file = home / "openai.dpapi";
     // Both cancellation keys must restore echo without retaining partial input.
     for (wchar_t cancel : {L'\x1b', L'\x03'}) {
@@ -169,7 +220,8 @@ int wmain(int argc, wchar_t** argv) {
     auto cwd = fs::temp_directory_path() / (L"fhwin-login-" + std::to_wstring(GetCurrentProcessId())
                                             + L"-" + std::to_wstring(GetTickCount64()));
     if (!fs::create_directory(cwd)) return 1;
-    auto result = launch(argv[1], cwd, argc == 3 ? argv[2] : L"");
+    fs::create_directory(cwd / "project");
+    auto result = launch(argv[1], cwd / "project", argc == 3 ? argv[2] : L"");
     std::error_code ec;
     fs::remove_all(cwd, ec);
     return result;

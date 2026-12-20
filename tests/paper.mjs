@@ -1,4 +1,5 @@
 // Real CLI and real Git Bash; every model response is a local fixture.
+import {expectedPrompt} from './prompt.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -69,7 +70,9 @@ try {
     const firstInput=first.input || first.messages;
     assert.equal(firstInput.at(-1).content[0].text,'raw fixture');
     const prompt=first.instructions || first.system || firstInput[0].content;
-    assert.ok(prompt.includes('transcript.json') && prompt.includes('image'));
+    assert.equal(prompt,expectedPrompt(dir,api));
+    assert.equal(fs.readFileSync(path.join(dir,'prompt.md'),'utf8'),prompt);
+    assert.equal(second.instructions || second.system || second.messages[0].content,prompt);
     assert.equal(first.tools.length,1);
     const tool=first.tools[0].function || first.tools[0];assert.equal(tool.name,'bash');
     const schema=tool.parameters || tool.input_schema;
@@ -99,6 +102,7 @@ try {
   const ctrl=(await run(...args,'--control-window','110')).trim().split('\n').map(JSON.parse);
   assert.equal(ctrl.at(-1).summary,'control done'); assert.equal(requests.length,3);
   assert.equal(requests[0].tools.length,2); assert.ok(!requests[0].instructions.includes('transcript.json'));
+  assert.equal(requests[0].instructions,fs.readFileSync(new URL('../src/prompts/fixed-control.md', import.meta.url),'utf8'));
   assert.deepEqual(requests[1].tools,[]);
   const frozen=JSON.stringify(requests.at(-1).input);
   assert.ok(frozen.includes('shortened')&&frozen.includes('raw fixture')&&!frozen.includes('[harness]'));

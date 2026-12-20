@@ -22,6 +22,7 @@
       "inherits": "windows"
     },
     { "name": "paper", "inherits": "windows" },
+    { "name": "recovery", "inherits": "windows" },
     {
       "name": "debug",
       "inherits": "windows",
@@ -33,6 +34,7 @@
     { "name": "continuity", "configurePreset": "continuity" },
     { "name": "context", "configurePreset": "context" },
     { "name": "paper", "configurePreset": "paper" },
+    { "name": "recovery", "configurePreset": "recovery" },
     { "name": "debug", "configurePreset": "debug" }
   ],
   "testPresets": [
@@ -40,6 +42,7 @@
     { "name": "continuity", "configurePreset": "continuity", "output": { "outputOnFailure": true } },
     { "name": "context", "configurePreset": "context", "output": { "outputOnFailure": true } },
     { "name": "paper", "configurePreset": "paper", "output": { "outputOnFailure": true } },
+    { "name": "recovery", "configurePreset": "recovery", "output": { "outputOnFailure": true } },
     { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } }
   ]
 }

@@ -1,4 +1,5 @@
-#include "cli/settings.hpp"
+#include "core/prompt.hpp"
+#include "cli/runtime.hpp"
 #include "cli/auth.hpp"
 #include "cli/secret.hpp"
 #include "win32/files.hpp"
@@ -89,12 +90,17 @@ Args parse(int argc, wchar_t** argv) {
         if (arg == "--version") { a.action = "version"; return a; }
         if (arg == "--home") a.home = widen(val());
         else if (arg == "--bash") a.bash = widen(val());
+        else if (arg == "--direct-bash") a.direct_bash = true;
         else if (arg == "--api-base") a.flags["api_base"] = val();
         else if (arg == "--api-key-env") a.flags["api_key_env"] = val();
         else if (arg == "--paper") a.flags["paper"] = true;
         else if (arg == "--control-window") a.flags["control_window"] = Json::parse(val(), nullptr, false);
         else if (arg == "--wire") a.flags["wire"] = val();
         else if (arg == "--persistent") a.persistent = true;
+        else if (arg == "--no-project-context") a.no_project_context = true;
+        else if (arg == "--no-snapshots") a.no_snapshots = true;
+        else if (arg == "--baseline") a.baseline = true;
+        else if (arg == "--check") a.benchmark_check = true;
         else if (arg == "--new") a.fresh = true;
         else if (arg == "--thinking") {
             auto effort = val();
@@ -109,6 +115,7 @@ Args parse(int argc, wchar_t** argv) {
             if (!n.is_number_integer()) throw std::invalid_argument("Expected an integer for " + arg);
             a.flags[arg == "--timeout" ? "bash_timeout_s" : "max_turns"] = n;
         } else if (arg == "-c" || arg == "--continue") a.cont = true;
+        else if (arg == "--handoff") a.handoff = val();
         else if (arg == "--resume") a.resume = val();
         else if (arg == "--allow-host-exec") a.allow_exec = true;
         else if (arg == "--json") a.json = true;
@@ -121,14 +128,23 @@ Args parse(int argc, wchar_t** argv) {
             a.action = arg.starts_with('/') ? arg.substr(1) : arg;
             if (a.action == "login" && i + 1 < argc && !std::wstring_view(argv[i+1]).starts_with(L"-"))
                 a.login_method = val();
-        } else if ((arg == "context" || arg == "history" || arg == "timeline" || arg == "doctor" || arg == "sessions" || arg == "trust" || arg == "untrust") && a.action == "run")
+        } else if (arg == "search" && (a.action == "history" || a.action == "run")) {
+            a.action = "search"; a.query = val();
+        } else if ((arg == "performance" || arg == "benchmark" || arg == "branch" || arg == "context" || arg == "history" || arg == "timeline" || arg == "doctor" || arg == "sessions" || arg == "trust" || arg == "untrust") && a.action == "run")
             a.action = arg;
         else throw std::invalid_argument("Unknown argument. Run fhwin --help for usage.");
     }
     if (!a.resume.empty() && (a.cont || !valid_id(a.resume))) throw std::invalid_argument("Invalid session selector.");
-    if (a.action != "run" && (print || a.cont || (!a.resume.empty() && a.action != "timeline" && a.action != "history" && a.action != "context") || a.allow_exec || !a.flags.empty()))
+    if (a.action != "run" && (print || a.cont || (!a.resume.empty() && a.action != "performance" && a.action != "branch" && a.action != "timeline" && a.action != "history" && a.action != "context") || a.allow_exec || !a.flags.empty()))
         throw std::invalid_argument("Cannot combine this command with task options.");
+    if (a.direct_bash && a.action != "run" && a.action != "benchmark")
+        throw std::invalid_argument("--direct-bash requires a task, interactive session or benchmark.");
+    if (((a.no_snapshots || a.no_project_context) && a.action != "run") || (a.baseline && a.benchmark_check) ||
+        ((a.baseline || a.benchmark_check) && a.action != "benchmark"))
+        throw std::invalid_argument("Invalid snapshot or benchmark option.");
     a.interactive = a.action == "run" && !print;
+    if (!a.handoff.empty() && (!a.interactive || a.handoff.size() != 32 ||
+        a.handoff.find_first_not_of("0123456789abcdef") != a.handoff.npos)) throw std::invalid_argument("Invalid restart.");
     if ((a.persistent || a.fresh) && !a.interactive)
         throw std::invalid_argument("--persistent and --new are interactive only.");
     if (a.fresh && (a.cont || !a.resume.empty())) throw std::invalid_argument("Cannot resume with --new.");
@@ -227,6 +243,19 @@ static Json effective_settings(const Args& a) {
     return values;
 }
 
+Options preview_runtime(const Args& a, const fs::path& cwd) {
+    Options o;
+    const bool resume = a.cont || !a.resume.empty();
+    if (resume) o.session = select_session(a, cwd).dir;
+    auto values = resume ? parse_file(o.session / "config.json") : effective_settings(a);
+    o.api = values.value("wire", "responses");
+    o.paper = values.value("paper", false);
+    o.control_window = values.value("control_window", 0LL);
+    if (resume) o.instructions = read_file(o.session / "prompt.md");
+    else o.instructions = prompt_template();
+    return o;
+}
+
 DisplaySettings display_settings(const Args& a) {
     auto values = effective_settings(a);
     bool use_login = values.at("api_base") == default_api.data() && !a.flags.contains("api_key_env") &&
@@ -290,7 +319,7 @@ Config settings(const Args& a, const fs::path& dir, bool resume) {
     o.thinking = values.value("thinking", o.paper ? "high" : "default");
     if (!valid_thinking(o.thinking)) throw std::invalid_argument("Invalid thinking effort.");
     o.session = dir;
-    o.instructions = resume ? read_file(dir / "prompt.md") : o.paper ? paper_prompt(o) : prompt_for(dir);
+    if (!resume) o.instructions = o.control_window ? std::string(fixed_control_prompt()) : freehand_prompt(dir, api);
     o.max_turns = integer(values.value("max_turns", Json(1000)), 1'000'000, "max_turns");
     o.timeout_s = integer(values.value("bash_timeout_s", Json(120)), 86400, "bash_timeout_s");
     if (o.chatgpt && values.contains("max_cost_usd"))

@@ -1,0 +1,25 @@
+// Generated at configure time from src/prompts. No prompt search in the working directory.
+#include "core/prompt.hpp"
+#include "providers/wire.hpp"
+
+namespace fh {
+std::string_view prompt_template() {
+    return R"fhmd(@FREEHAND_PROMPT@)fhmd";
+}
+
+std::string_view fixed_control_prompt() {
+    return R"fhmd(@CONTROL_PROMPT@)fhmd";
+}
+
+std::string freehand_prompt(const fs::path& session, std::string_view api) {
+    std::string result(prompt_template());
+    const auto path = utf8(session / "transcript.json");
+    const auto part = wire::image_part(api);
+    // Substitute only in the template. Even a directory named {image_part} is literal.
+    result.replace(result.find("{image_part}"), sizeof("{image_part}") - 1, part);
+    constexpr std::string_view token = "{transcript_path}";
+    for (size_t pos = 0; (pos = result.find(token, pos)) != result.npos; pos += path.size())
+        result.replace(pos, token.size(), path);
+    return result;
+}
+} // namespace fh

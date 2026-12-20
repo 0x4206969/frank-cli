@@ -12,8 +12,22 @@ void print(std::wstring_view text) {
     DWORD n;
     WriteConsoleW(output(), text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
 }
-constexpr std::wstring_view commands[] = {L"/help", L"/context", L"/history", L"/handoff", L"/restart", L"/resume", L"/sessions", L"/login", L"/logout", L"/model", L"/new",
-    L"/persist", L"/quit", L"/status", L"/thinking", L"/timeline", L"/tools", L"/trust"};
+constexpr std::wstring_view commands[] = {L"/help", L"/context", L"/history", L"/handoff", L"/restart", L"/update", L"/improve", L"/memory", L"/browse", L"/theme", L"/resume", L"/sessions", L"/login", L"/logout", L"/model", L"/new",
+    L"/branch", L"/snapshot", L"/snapshots", L"/changes", L"/review", L"/diff", L"/undo", L"/redo", L"/restore",
+    L"/prompt", L"/runtime", L"/performance", L"/persist", L"/quit", L"/status", L"/thinking", L"/timeline", L"/tools", L"/trust"};
+std::wstring paste() {
+    if (!OpenClipboard(nullptr)) return {};
+    struct Close { ~Close() { CloseClipboard(); } } close;
+    auto data = GetClipboardData(CF_UNICODETEXT);
+    if (!data || GlobalSize(data) > 1024*1024) return {};
+    auto chars = static_cast<const wchar_t*>(GlobalLock(data));
+    if (!chars) return {};
+    std::wstring text(chars,wcsnlen(chars,GlobalSize(data)/sizeof(wchar_t)));
+    GlobalUnlock(data);
+    std::erase(text,L'\r');
+    std::erase_if(text,[](wchar_t c){ return c < 32 && c != L'\n'; });
+    return text;
+}
 size_t previous(std::wstring_view text, size_t i) {
     if (!i) return 0;
     --i;
@@ -136,6 +150,9 @@ std::string Editor::read(std::stop_token stop, Footer& footer, const std::string
                 }
                 return narrow(text);
             }
+        } else if (ch == 22 || (key.wVirtualKeyCode == VK_INSERT && (key.dwControlKeyState & SHIFT_PRESSED))) {
+            auto value = paste();
+            text.insert(cursor,value); cursor += value.size();
         } else if (key.wVirtualKeyCode == VK_TAB && text.starts_with(L'/')) {
             if (!completion) prefix = text;
             for (size_t i = 0; i < std::size(commands); ++i) {

@@ -1,3 +1,4 @@
+#include "core/prompt.hpp"
 #include "core/context.hpp"
 #include "core/agent.hpp"
 #include "win32/files.hpp"
@@ -71,7 +72,7 @@ struct Harness {
         private_home(home);
         opts.session = home / "sessions" / "example";
         opts.model = "test";
-        opts.instructions = prompt_for(opts.session);
+        opts.instructions = freehand_prompt(opts.session, opts.api);
         fs::create_directories(opts.session / "log/outputs");
         fs::create_directories(opts.session / ".state");
         store = open_session(opts.session, {});
@@ -196,6 +197,39 @@ TEST_CASE_METHOD(Harness, "Stateless replay keeps opaque reasoning and call IDs 
     CHECK(history[3].at("call_id") == "c1");
 }
 
+TEST_CASE_METHOD(Harness, "Position probes distinguish active evidence from recoverable evidence") {
+    // Same amount of text and same markers, different positions relative to
+    // the eight-output retention window. This tests visibility, not model QA.
+    store->append(message("user", "Keep all release constraints"));
+    const std::string pad(8192, 'x');
+    for (int i = 0; i < 32; ++i) {
+        auto id = std::to_string(i);
+        store->append(call(id.c_str()));
+        store->append({{"type","function_call_output"}, {"call_id",id},
+                       {"output","HEAD " + pad + " MIDDLE-" + id + " " + pad + " TAIL"}});
+    }
+    store->checkpoint();
+    auto plan = trim_outputs(store->items());
+    REQUIRE(plan.trimmed == 24);
+    for (size_t i = 0; i < 32; ++i) {
+        const auto& text = plan.items.at(2*i+2).at("output").get_ref<const std::string&>();
+        CHECK(text.find("HEAD ") != text.npos);
+        CHECK(text.ends_with(" TAIL"));
+        CHECK((text.find(" MIDDLE-" + std::to_string(i) + " ") != text.npos) == (i >= 24));
+    }
+    auto snapshot = store->replace_context(std::move(plan.items), "trim");
+    auto expected = store->items();
+    // Recover the missing middle of one specific old observation, not its neighbors.
+    expected.at(32) = load_context(opts.session, snapshot).at(32);
+    recall_output(*store, opts.session, snapshot, 32);
+    REQUIRE(store->items().size() == expected.size() + 1);
+    CHECK(store->items().back().at("role") == "developer"); // edit receipt
+    for (size_t i = 0; i < expected.size(); ++i) CHECK(store->items().at(i) == expected.at(i));
+    CHECK(store->items().at(32).at("output").get<std::string>().find(" MIDDLE-15 ") != std::string::npos);
+    CHECK(shell.executed.empty());
+    CHECK(provider.seen.empty());
+}
+
 TEST_CASE_METHOD(Harness, "Local context trim preserves tool pairs, UTF-8, and eight newest outputs") {
     auto large = std::string(319, 'A') + "🌍" + std::string(2000, 'x') + "🌍" + std::string(319, 'z');
     store->append(message("user", "Keep all requests"));
@@ -210,10 +244,18 @@ TEST_CASE_METHOD(Harness, "Local context trim preserves tool pairs, UTF-8, and e
     auto plan = trim_outputs(original);
     CHECK(stats.at("trim_candidates") == 2);
     CHECK(stats.at("trim_text_bytes") == plan.bytes_saved);
+    CHECK(stats.at("trim_prefix_items") == 2);
+    CHECK(stats.at("trim_prefix_bytes") == original[0].dump().size() + original[1].dump().size());
+    CHECK(store->items() == original);
     REQUIRE(plan.trimmed == 2);
+    CHECK(plan.items[2].at("output") == "[Archived tool output; original item 2 in pre-trim snapshot]\n" +
+          std::string(319, 'A') + "\n…\n" + std::string(319, 'z'));
     CHECK(paired_calls(plan.items));
     CHECK_NOTHROW(plan.items.dump());
     CHECK(trim_outputs(plan.items).trimmed == 0);
+    auto trimmed = context_stats(plan.items, store->meta());
+    CHECK(trimmed.at("trim_prefix_items") == plan.items.size());
+    CHECK(trimmed.at("trim_prefix_bytes") == trimmed.at("item_bytes"));
     for (size_t i = 0; i < original.size(); ++i)
         if (i != 2 && i != 4) CHECK(plan.items[i] == original[i]);
     auto id = store->replace_context(std::move(plan.items), "trim");
@@ -318,4 +360,27 @@ TEST_CASE_METHOD(Harness, "Local pressure policy never spends an extra provider 
     REQUIRE(provider.seen.size() == 1);
     auto trimmed = provider.seen.front().dump().find("Archived tool output") != std::string::npos;
     CHECK(trimmed == (opts.auto_trim_tokens == 10000));
+}
+
+TEST_CASE_METHOD(Harness,"Retrieved memory is transient and never enters a paper request") {
+    provider.scripted = {response({assistant("ok")}),response({assistant("ok")})};
+    int calls = 0;
+    auto fetch = [&]{ ++calls; return "NOTE_MARKER"; };
+    REQUIRE(submit(opts,"request",*store,provider,shell,{},{},{},nullptr,fetch).exit_code() == 0);
+    CHECK(provider.seen[0]["input"].dump().find("NOTE_MARKER") != std::string::npos);
+    CHECK(store->items().dump().find("NOTE_MARKER") == std::string::npos);
+    opts.paper = true;
+    REQUIRE(submit(opts,"next",*store,provider,shell,{},{},{},nullptr,fetch).exit_code() == 0);
+    CHECK(provider.seen[1].dump().find("NOTE_MARKER") == std::string::npos);
+    CHECK(calls == 1);
+}
+
+TEST_CASE("Prompt substitution leaves placeholder-like directory names intact") {
+    const auto session = fs::path(L"C:/example/{image_part}/{transcript_path}");
+    auto prompt = freehand_prompt(session, "responses");
+    auto path = utf8(session / "transcript.json");
+    REQUIRE(prompt.find(path) != prompt.npos);
+    CHECK(prompt.find(path) != prompt.rfind(path));
+    CHECK(prompt.find("an input_image part") != prompt.npos);
+    CHECK_THROWS_AS(freehand_prompt(session, "unsupported"), std::invalid_argument);
 }

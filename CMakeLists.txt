@@ -3,7 +3,7 @@ option(BUILD_TESTING "Build the offline tests" ON)
 if(BUILD_TESTING)
   list(APPEND VCPKG_MANIFEST_FEATURES tests)
 endif()
-project(fhwin VERSION 0.4.0 LANGUAGES CXX)
+project(fhwin VERSION 0.6.1 LANGUAGES CXX)
 if(NOT WIN32 OR NOT MSVC)
   message(FATAL_ERROR "fhwin requires Windows and the MSVC toolchain")
 endif()
@@ -13,16 +13,32 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 add_compile_options(/utf-8 /permissive- /W4 /EHsc /Zc:__cplusplus /bigobj)
 
+# Keep the CLI self-contained. Track the Markdown inputs even on incremental builds.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    src/prompts/prompt.md src/prompts/fixed-control.md)
+file(READ src/prompts/prompt.md FREEHAND_PROMPT)
+file(READ src/prompts/fixed-control.md CONTROL_PROMPT)
+configure_file(src/core/prompt.cpp.in generated/prompt.cpp @ONLY NEWLINE_STYLE LF)
+
 add_library(fhcore STATIC
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/prompt.cpp"
     src/cli/auth.cpp
     src/cli/history.cpp
+    src/cli/update.cpp
+    src/cli/search.cpp
+    src/cli/memory.cpp
+    src/cli/workspace_view.cpp
+    src/cli/performance.cpp
+    src/core/workspace.cpp
     src/cli/browser.cpp
     src/cli/identity.cpp
     src/cli/secret.cpp
     src/cli/settings.cpp
+    src/cli/runtime.cpp
     src/cli/terminal.cpp
     src/cli/timings.cpp
     src/cli/console.cpp
+    src/cli/viewer.cpp
     src/cli/context_view.cpp
     src/core/agent_loop.cpp
     src/core/context.cpp
@@ -36,7 +52,7 @@ add_library(fhcore STATIC
     src/win32/shell.cpp)
 target_include_directories(fhcore PUBLIC src)
 target_link_libraries(fhcore PUBLIC nlohmann_json::nlohmann_json PRIVATE
-    advapi32 bcrypt crypt32 ole32 shell32 winhttp ws2_32)
+    user32 winsqlite3 advapi32 bcrypt crypt32 ole32 shell32 winhttp ws2_32)
 target_precompile_headers(fhcore PRIVATE <nlohmann/json.hpp>)
 
 add_executable(fhwin src/cli/main.cpp)
@@ -52,7 +68,7 @@ if(BUILD_TESTING)
   target_link_libraries(login_console PRIVATE user32)
   add_test(NAME terminal_login COMMAND login_console "$<TARGET_FILE:fhwin>")
   set_tests_properties(terminal_login PROPERTIES TIMEOUT 60)
-  add_executable(fh_tests tests/agent_test.cpp tests/session_test.cpp
+  add_executable(fh_tests tests/recovery_test.cpp tests/agent_test.cpp tests/session_test.cpp
       tests/auth_test.cpp tests/identity_test.cpp tests/browser_test.cpp tests/secret_test.cpp
       tests/shell_test.cpp tests/provider_test.cpp tests/terminal_test.cpp)
   target_link_libraries(fh_tests PRIVATE fhcore Catch2::Catch2WithMain ws2_32)
@@ -62,13 +78,33 @@ if(BUILD_TESTING)
   find_program(NODE_EXE node REQUIRED)
   add_test(NAME cli_end_to_end COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.mjs"
       "$<TARGET_FILE:fhwin>" "$<TARGET_FILE:ctrl_break>" "$<TARGET_FILE:login_console>")
+  add_test(NAME local_updates COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updates.ps1" "$<TARGET_FILE:fhwin>")
+  set_tests_properties(local_updates PROPERTIES TIMEOUT 90)
+  add_test(NAME parallel_workers COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/workers.mjs" "$<TARGET_FILE:fhwin>")
+  set_tests_properties(parallel_workers PROPERTIES TIMEOUT 65)
   add_test(NAME paper_protocol COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/paper.mjs" "$<TARGET_FILE:fhwin>")
   set_tests_properties(paper_protocol PROPERTIES TIMEOUT 90)
+  add_executable(fh_memory_probe tests/memory_probe.cpp)
+  target_link_libraries(fh_memory_probe PRIVATE fhcore)
+  add_test(NAME memory_benchmark COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/memory.mjs"
+      "$<TARGET_FILE:fh_memory_probe>")
+  set_tests_properties(memory_benchmark PROPERTIES TIMEOUT 90)
+  add_executable(fh_memory_v2_probe tests/memory_v2_probe.cpp)
+  target_link_libraries(fh_memory_v2_probe PRIVATE fhcore)
+  add_test(NAME memory_v2_benchmark COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/memory-v2.mjs"
+      "$<TARGET_FILE:fh_memory_v2_probe>")
+  set_tests_properties(memory_v2_benchmark PROPERTIES TIMEOUT 90)
+  add_test(NAME coding_task_controls COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/task-checks.mjs")
+  add_test(NAME coding_task_replay COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/compare-runtime.mjs"
+      --tasks "$<TARGET_FILE:fhwin>")
+  set_tests_properties(coding_task_controls coding_task_replay PROPERTIES TIMEOUT 120)
   set_tests_properties(cli_end_to_end PROPERTIES TIMEOUT 120)
 endif()
 
 install(TARGETS fhwin RUNTIME DESTINATION .)
-install(FILES README.md DESTINATION .)
+install(FILES src/prompts/Microsoft-FreeHand-LICENSE.txt README.md parallel.ps1 install.ps1 DESTINATION .)
+# The offline coding planner and standalone grader share the same task catalog.
+install(FILES tests/coding-tasks.mjs tests/compare-runtime.md DESTINATION tests)
 install(DIRECTORY research DESTINATION . FILES_MATCHING PATTERN "*.py" PATTERN "*.md" PATTERN "requirements.txt" PATTERN "__pycache__" EXCLUDE)
 install(FILES "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/nlohmann-json/copyright"
     DESTINATION . RENAME nlohmann-json-LICENSE.txt)

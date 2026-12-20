@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <fstream>
 
 namespace {
@@ -21,7 +22,9 @@ struct Workspace {
         auto exe = std::wstring(32768, L'\0');
         exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
         fs::copy_file(fs::path(exe).parent_path() / "shell_helper.exe", work / "helper.exe");
-        shell = make_shell(find_bash({}), work, session, "FH_TEST_SECRET");
+    }
+    void start(bool direct) {
+        shell = make_shell(find_bash({}), work, session, "FH_TEST_SECRET", direct);
     }
     ~Workspace() {
         shell.reset();
@@ -58,6 +61,7 @@ TEST_CASE("Git Bash discovery ignores bare executable names", "[shell]") {
 }
 
 TEST_CASE_METHOD(Workspace, "Bash supports long UTF-8 scripts, private environment and combined output", "[shell]") {
+    start(GENERATE(false, true));
     std::string command = "#" + std::string(74'000, 'x') + "\r\n";
     command += R"(test -f "$FREEHAND_SESSION/transcript.json" || exit 3
 test -z "$FH_TEST_SECRET" || exit 4
@@ -80,10 +84,12 @@ exit 23
 }
 
 TEST_CASE_METHOD(Workspace, "A supervised command can use nested Windows jobs", "[shell]") {
+    start(GENERATE(false, true));
     CHECK(shell->run("./helper.exe nested", 10, log, {}, {}).starts_with("[exit 0,"));
 }
 
 TEST_CASE_METHOD(Workspace, "Bash progress can span UTF-8 character boundaries", "[shell]") {
+    start(GENERATE(false, true));
     std::string live;
     auto command = R"(printf '\342'; sleep .3; printf '\202\254')";
     auto result = shell->run(command, 10, log, {}, [&](const Json& event) {
@@ -94,6 +100,7 @@ TEST_CASE_METHOD(Workspace, "Bash progress can span UTF-8 character boundaries",
 }
 
 TEST_CASE_METHOD(Workspace, "Bash retains background jobs across commands until shutdown", "[shell]") {
+    start(GENERATE(false, true));
     auto result = shell->run("nohup ./helper.exe worker >worker.log 2>&1 &", 10, log, {}, {});
     REQUIRE(result.starts_with("[exit 0,"));
     auto child = pid();
@@ -105,12 +112,14 @@ TEST_CASE_METHOD(Workspace, "Bash retains background jobs across commands until 
 }
 
 TEST_CASE_METHOD(Workspace, "Bash timeout terminates native descendants", "[shell]") {
+    start(GENERATE(false, true));
     auto result = shell->run("./helper.exe worker & sleep 25 & wait", 3, log, {}, {});
     REQUIRE(result.find("[killed after 3s timeout]") != std::string::npos);
     CHECK_FALSE(running(pid(), 5000));
 }
 
 TEST_CASE_METHOD(Workspace, "Cancellation terminates Bash and prevents later launches", "[shell]") {
+    start(GENERATE(false, true));
     std::stop_source stop;
     auto command = "./helper.exe worker & while ! test -s worker.pid; do sleep .05; done; echo ready; wait";
     auto cancel = [&](const Json& event) {
@@ -124,6 +133,7 @@ TEST_CASE_METHOD(Workspace, "Cancellation terminates Bash and prevents later lau
 }
 
 TEST_CASE_METHOD(Workspace, "Bash limits previews while retaining original bytes", "[shell]") {
+    start(GENERATE(false, true));
     auto command = R"(printf 'head\377Ω'; head -c 4100000 /dev/zero | tr '\0' a; printf 'Ωtail')";
     auto result = shell->run(command, 15, log, {}, {});
     CHECK(result.starts_with("head�Ω"));
@@ -131,5 +141,39 @@ TEST_CASE_METHOD(Workspace, "Bash limits previews while retaining original bytes
     CHECK(result.find(utf8(log)) != std::string::npos);
     CHECK(result.size() < 41'000);
     CHECK(fs::file_size(log) == 4'100'013);
+}
+
+TEST_CASE_METHOD(Workspace, "Fresh Bash modes agree on the standard Git environment and reset shell state", "[shell]") {
+    const auto probe = R"(printf '%s\n' "$0" "$BASH" "$PATH" "$HOME" "$MSYSTEM" "$EXEPATH" "$PLINK_PROTOCOL" "$PWD" "$LANG" "$SHLVL"
+command -v git && command -v cat && git --version || exit 4
+shopt -q login_shell || exit 5
+[[ ! -v FH_LEAK && -f ./helper.exe && -f "$FREEHAND_SCRIPT" ]] || exit 6
+if declare -F prior; then exit 7; fi
+if read line; then exit 8; fi
+)";
+    std::string control;
+    for (bool direct : {false,true}) {
+        start(direct);
+        auto first = log.parent_path() / unique_id();
+        REQUIRE(shell->run("export FH_LEAK=1; prior() { :; }; cd ..; umask 077", 10, first, {}, {}).starts_with("[exit 0,"));
+        auto next = log.parent_path() / unique_id();
+        auto result = shell->run(probe, 10, next, {}, {});
+        REQUIRE(result.find("[exit 0,") != std::string::npos);
+        if (!direct) control = read_file(next);
+        else CHECK(read_file(next) == control);
+    }
+}
+
+TEST_CASE_METHOD(Workspace, "Direct launch rejects nonstandard Git installations", "[shell]") {
+    fs::create_directories(work / "bin");
+    fs::create_directories(work / "usr/bin");
+    for (auto file : {"bin/bash.exe", "bin/git.exe", "usr/bin/bash.exe"}) atomic_write(work / file, "");
+    auto bash = find_bash(work / "bin/bash.exe");
+    CHECK_THROWS_AS(make_shell(bash,work,session,"",true), std::invalid_argument);
+    fs::create_directories(work / "mingw64/bin");
+    atomic_write(work / "mingw64/bin/git.exe", "");
+    fs::create_directories(work / "etc");
+    atomic_write(work / "etc/git-bash.config", "MSYS=example");
+    CHECK_THROWS_AS(make_shell(bash,work,session,"",true), std::invalid_argument);
 }
 } // namespace

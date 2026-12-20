@@ -12,6 +12,7 @@ FIRST = {ASTRA:'codex', OPUS:'claude-code', CARBON:'gemini-cli', SOL:'codex',
          SONNET:'claude-code', FLASH:'deepseek-harness'}
 # Uncached, read, write, generation (including reasoning), per million.
 RATES = {ASTRA:(10, 1, 10, 50), OPUS:(4, .2, 5, 20), CARBON:(4, .2, 4, 20)}
+RATE_CARDS = {'v1':RATES, 'v2':{**RATES, ASTRA:(10, 1, 12.5, 50)}}
 # Tasks, independent repetitions, common lockstep sample, Codex version, Pi version.
 SUITES = {'tb4':(63,5,4,'0.156.1','0.87.1'), 'science':(70,3,2,'0.162.1','0.87.1 / 1.5.2'),
           'ale':(105,3,9,'0.162.1','0.87.1'), 'osworld':(108,3,9,'0.153.2','0.87.1'),
@@ -46,16 +47,17 @@ def plan():
                                rounds=1, reasoning='high', version=versions.get(agent))
 
 
-def bill(model, meta):
+def bill(model, meta, pricing='v1'):
+    rates = RATE_CARDS[pricing]
     if not meta.get('cost_known', False):
         return None
-    if model not in RATES:
+    if model not in rates:
         return meta.get('cost_usd')
     read, write = meta.get('cached_tokens',0), meta.get('cache_write_tokens',0)
     counts = [meta['input_tokens'] - read - write, read, write, meta['output_tokens']]
     if any(type(x) is not int or x < 0 for x in counts):
         raise ValueError('inconsistent token totals')
-    return sum(x*p for x,p in zip(counts, RATES[model]))/1e6
+    return sum(x*p for x,p in zip(counts, rates[model]))/1e6
 
 
 def times(wall_us, events, factors=None):
@@ -106,7 +108,7 @@ def lines(path):
     return [json.loads(x) for x in Path(path).read_text(encoding='utf-8-sig').splitlines() if x.strip()]
 
 
-def export(path, suite, task, repetition, score, probes=None, route=None, host=None, concurrency=None):
+def export(path, suite, task, repetition, score, probes=None, route=None, host=None, concurrency=None, pricing='v1'):
     """One *fresh* session per verifier result. Keep task content and credentials out."""
     root = Path(path)
     config = json.loads((root/'config.json').read_text(encoding='utf8'))
@@ -143,7 +145,7 @@ def export(path, suite, task, repetition, score, probes=None, route=None, host=N
     trial = times(main['duration_us'],events,factors)
     return dict(suite=suite, model=model, task=task, round=repetition, score_pp=score, status=meta['status'],
                 agent='fixed90' if config.get('control_window') else 'freehand',
-                cost=bill(model,meta), turns=meta.get('turn',0), edits=meta.get('context_edits',0),
+                pricing=pricing, cost=bill(model,meta,pricing), turns=meta.get('turn',0), edits=meta.get('context_edits',0),
                 input_tokens=meta.get('input_tokens',0), cached_tokens=meta.get('cached_tokens',0),
                 output_tokens=meta.get('output_tokens',0), cache_write_tokens=meta.get('cache_write_tokens',0),
                 **trial)
@@ -177,6 +179,7 @@ if __name__ == '__main__':
     trial = cmd.add_parser('export')
     trial.add_argument('path'); trial.add_argument('suite'); trial.add_argument('task')
     trial.add_argument('repetition',type=int); trial.add_argument('score',type=float)
+    trial.add_argument('--pricing',choices=RATE_CARDS,default='v1',help='Appendix C single-model list prices')
     trial.add_argument('--probes',type=lines); trial.add_argument('--route'); trial.add_argument('--host')
     trial.add_argument('--concurrency',type=int)
     args = vars(parser.parse_args()); action = args.pop('command')

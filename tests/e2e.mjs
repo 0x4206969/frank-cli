@@ -1,4 +1,5 @@
 // Real CLI, real Git Bash, synthetic Responses service. No external API or credentials.
+import {expectedPrompt} from './prompt.mjs';
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
@@ -115,6 +116,14 @@ try {
   const file = path.join(dir, "transcript.json");
   assert.ok(!JSON.stringify(requests[0]).includes("PRIVATE_PROJECT_INSTRUCTIONS"));
 
+  assert.equal(requests[0].instructions,expectedPrompt(dir));
+  assert.equal(read(path.join(dir,"prompt.md")),expectedPrompt(dir));
+  assert.match(requests[0].tools[0].description,/Git for Windows/);
+  assert.deepEqual(requests[0].tools[0].parameters.required,["command"]);
+  // Frozen prompts, even custom content with placeholder lookalikes, must survive resume.
+  const custom = "saved instructions {transcript_path} {image_part} Ω\n";
+  fs.writeFileSync(path.join(dir,"prompt.md"),custom);
+
   // The host exports a prefix. Bash edits it while the new model output is in flight.
   answer(call("call_1", [
     "test -z \"$OPENAI_API_KEY\" || exit 17",
@@ -124,6 +133,8 @@ try {
   answer(reply("done Ω"));
   const edited = await run([...flags, "-c", "-p", "-"], 0, "edit me Ω");
   assert.equal(edited.stdout, "done Ω\n");
+  assert.equal(requests.at(-1).instructions,custom);
+  assert.equal(read(path.join(dir,"prompt.md")),custom);
   let items = requests.at(-1).input;
   const messages = items.filter(i => i.type === "message");
   assert.ok(JSON.stringify(messages).includes("NEW_MARKER"));
@@ -142,8 +153,17 @@ try {
   assert.equal(events.filter(e => e.type === "result").length, 1);
   assert.deepEqual(events.filter(e => e.type === "tool_start").map(e => e.call_id), ["call_2", "call_3"]);
   assert.match(events.find(e => e.type === "tool_end").result, /^one/);
+  assert.equal(events.find(e => e.type === "workspace").files, 0);
+  assert.ok(events.find(e => e.type === "snapshot").id);
   const actions = events.filter(e => e.type === "timing");
   const summary = events.find(e => e.type === "timing_summary");
+  assert.equal(actions[0].action, "workspace_before");
+  assert.equal(actions.at(-1).action, "workspace_after");
+  const dashboard = JSON.parse((await run(["performance", "--resume", id, "--json"])).stdout);
+  assert.equal(dashboard.submissions, 3);
+  assert.equal(dashboard.actions.find(a => a.action === "bash").count, 3);
+  assert.equal(dashboard.cached_tokens, 250);
+  assert.equal(dashboard.slowest.length, 5);
   assert.equal(summary.status, "done");
   let end = 0;
   for (const [i, step] of actions.entries()) {
@@ -173,6 +193,8 @@ try {
   assert.equal(stats.edits, 1);
   assert.ok(stats.item_bytes > 0);
   assert.equal(stats.trim_candidates, 0);
+  assert.equal(stats.trim_prefix_items, stats.items);
+  assert.equal(stats.trim_prefix_bytes, stats.item_bytes);
   const trace = read(path.join(dir, "log/timeline.jsonl"));
   assert.ok(!trace.includes("cat count.txt") && !trace.includes("one line Ω") && !trace.includes("Read the count"));
   const replay = await run(["timeline", "--resume", id.slice(0, 8), "--json"]);
@@ -197,6 +219,11 @@ try {
   assert.equal(saved[0].reply, "OLD_MARKER"); // independent of transcript edits
   assert.equal(saved[2].reply, "one line Ω");
   assert.ok(!JSON.stringify(saved).includes("Working directory:"));
+  const hits = lines((await run(["history", "search", "one line Ω", "--json"])).stdout);
+  assert.equal(hits[0].session, id);
+  assert.equal(hits[0].exchange, 3);
+  assert.match(hits[0].snippet, /one line Ω/);
+  assert.equal((await run(["history", "search", '" OR "', "--json"])).stdout, "");
   const change = JSON.parse(read(file));
   change.items[0].content[0].text = "REJECT_ME";
   fs.writeFileSync(file, JSON.stringify(change));
@@ -245,6 +272,10 @@ try {
   answer(reply("trusted"));
   await run(["--api-base", base, "-p", "trusted task"]);
   assert.ok(JSON.stringify(requests.at(-1)).includes("PRIVATE_PROJECT_INSTRUCTIONS"));
+  answer(reply("no project context"));
+  await run(["--api-base",base,"--no-project-context","-p","raw task"]);
+  assert.equal(requests.at(-1).input[0].content[0].text,"raw task");
+  assert.equal(requests.at(-1).instructions,expectedPrompt(lastSession()));
   await run(["untrust"]);
   await run(["--api-base", base, "-p", "denied again"], 2);
 
@@ -332,6 +363,11 @@ try {
     });
     const [exit] = await once(driver, "close");
     assert.equal(exit, 0, "Interactive preference test failed");
+    const first = requests.at(-5), resumed = requests.at(-4);
+    assert.deepEqual(first.tools[0].parameters.required,["command","description"]);
+    assert.equal(resumed.instructions,"saved console fixture");
+    assert.equal(requests.at(-3).instructions,first.instructions);
+    assert.ok(first.instructions.startsWith("You are a coding agent. You run inside a minimal framework:"));
     const compacted = requests.at(-1);
     assert.ok(compacted.input[0].content[0].text.includes("SYNTHETIC_HANDOFF"));
     assert.ok(!JSON.stringify(compacted.input).includes("old detail"));
@@ -344,6 +380,28 @@ try {
     assert.ok(last.input.some(item => item.content?.[0]?.text?.includes("line one\nline two")));
     assert.ok(last.input.some(item => item.content?.[0]?.text?.includes("STREAM_SUCCESS")));
   }
+  const previous = read(file);
+  const fork = JSON.parse((await run(["branch", "--resume", id, "--json"])).stdout);
+  assert.equal(fork.parent, id);
+  assert.notEqual(fork.session, id);
+  const forkDir = path.join(home, "sessions", fork.session);
+  assert.equal(read(path.join(forkDir,"prompt.md")),expectedPrompt(forkDir));
+  assert.equal(read(path.join(dir,"prompt.md")),custom);
+  assert.deepEqual(JSON.parse(read(path.join(forkDir,"transcript.json"))), JSON.parse(previous));
+  answer(reply("isolated reply"));
+  await run([...flags,"--resume",fork.session,"-p","branch only question"]);
+  assert.equal(read(file), previous);
+  const results = lines((await run(["history", "search", "isolated reply", "--json"])).stdout);
+  assert.deepEqual(results.map(e => e.session), [fork.session]);
+  fs.unlinkSync(path.join(forkDir,"session.json"));
+  assert.equal((await run(["history", "search", "isolated reply", "--json"])).stdout, "");
+  // Junctions are not included even if an outside path contains a regular file.
+  const outside = path.join(root, "outside");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside,"not-a-project-file"), key);
+  fs.symlinkSync(outside, path.join(project,"alias"), "junction");
+  answer(reply("snapshot test"));
+  await run([...flags,"-p","ignore junction"]);
   for (const name of fs.readdirSync(home, {recursive: true})) {
     const f = path.join(home, name);
     if (fs.statSync(f).isFile()) assert.ok(!read(f).includes(key), name);

@@ -45,10 +45,10 @@ public:
     std::string budget_stop() const;
 };
 
-std::string prompt_for(const fs::path& session);
-std::string paper_prompt(const Options& opts);
 Json message(std::string_view role, std::string_view text);
+class Workspace;
 Result submit(const Options& opts, std::string text, ISessionStore& store, IProvider& provider,
               IShell& shell, std::stop_token stop, const Sink& emit,
-              const std::function<void(std::string_view)>& on_reply = {});
+              const std::function<void(std::string_view)>& on_reply = {}, Workspace* workspace = nullptr,
+              const std::function<std::string()>& retrieve = {});
 } // namespace fh

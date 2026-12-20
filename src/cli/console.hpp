@@ -26,6 +26,9 @@ public:
     void hide();
 };
 
+int browse(const std::string& title, const std::vector<std::string>& rows,
+           int selected, std::stop_token stop);
+
 class Editor {
     std::vector<std::wstring> history_;
 public:

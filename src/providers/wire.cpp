@@ -2,6 +2,13 @@
 #include "core/agent.hpp"
 
 namespace fh::wire {
+std::string_view image_part(std::string_view api) {
+    if (api == "responses") return "an input_image part";
+    if (api == "chat") return "an image_url part";
+    if (api == "anthropic") return "an image block";
+    throw std::invalid_argument("Unknown transcript format.");
+}
+
 namespace {
 Json image(const std::string& url) {
     auto mark = url.find(";base64,");

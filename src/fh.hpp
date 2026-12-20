@@ -28,7 +28,7 @@ std::wstring widen(std::string_view text);
 std::string narrow(std::wstring_view text);
 std::string utf8(const fs::path& path);
 std::string read_file(const fs::path& path);
-void atomic_write(const fs::path& path, std::string_view data);
+void atomic_write(const fs::path& path, std::string_view data, bool create_only = false);
 
 struct ShellStats {
     int64_t process_us = -1;
@@ -45,7 +45,7 @@ struct IShell {
 
 fs::path find_bash(const fs::path& explicit_path);
 std::unique_ptr<IShell> make_shell(const fs::path& bash, const fs::path& cwd,
-                                   const fs::path& session, const std::string& key_env);
+                                   const fs::path& session, const std::string& key_env, bool direct = false);
 
 struct IProvider {
     virtual ~IProvider() = default;

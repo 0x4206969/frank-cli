@@ -1,4 +1,6 @@
+#include "core/prompt.hpp"
 #include "cli/history.hpp"
+#include "cli/update.hpp"
 #include "win32/files.hpp"
 #include <windows.h>
 #include <sstream>
@@ -79,14 +81,10 @@ void record_exchange(const Config& cfg, const std::string& task, const Result& r
         {"thinking", o.thinking}, {"task", task}, {"reply", result.summary}, {"status", result.status}});
 }
 
-void restart_host(const Args& a, const fs::path& cwd, std::string target, const std::string& session) {
+void restart_host(const Args& a, const fs::path& cwd, std::string target, const std::string& session, bool handshake) {
     fs::path exe;
     if (target.empty()) {
-        std::wstring path(32768, L'\0');
-        auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-        if (!length || length >= path.size()) throw std::runtime_error("Cannot locate fhwin.exe.");
-        path.resize(length);
-        exe = path;
+        exe = running_exe();
     } else {
         if (target.size() >= 2 && target.front() == '"' && target.back() == '"') target = target.substr(1, target.size()-2);
         exe = local_path(fs::canonical(widen(target)));
@@ -95,9 +93,13 @@ void restart_host(const Args& a, const fs::path& cwd, std::string target, const 
     std::wstring command = quote(exe.native()) + L" --home " + quote(a.home.native());
     if (!session.empty()) command += L" --resume " + quote(widen(session));
     else command += L" --new";
+    if (a.no_project_context) command += L" --no-project-context";
+    if (a.no_snapshots) command += L" --no-snapshots";
+    if (a.direct_bash) command += L" --direct-bash";
     if (!a.bash.empty()) command += L" --bash " + quote(a.bash.native());
     for (const auto& [key, val] : a.flags.items()) {
         std::string flag = key;
+        if (key == "paper") { if (val == true) command += L" --paper"; continue; }
         if (key == "api_base") flag = "api-base";
         else if (key == "api_key_env") flag = "api-key-env";
         else if (key == "max_cost_usd") flag = "max-cost";
@@ -108,6 +110,13 @@ void restart_host(const Args& a, const fs::path& cwd, std::string target, const 
         command += L" --" + widen(flag) + L" " + quote(widen(arg));
     }
     // Never propagate --allow-host-exec, which authorizes only this invocation.
+    std::unique_ptr<void,decltype(&CloseHandle)> event(nullptr,CloseHandle);
+    if (handshake) {
+        auto nonce = widen(unique_id());
+        command += L" --handoff " + nonce;
+        event.reset(CreateEventW(nullptr,TRUE,FALSE,(L"Local\\fhwin-" + nonce).c_str()));
+        if (!event || GetLastError() == ERROR_ALREADY_EXISTS) throw std::runtime_error("Cannot create restart event.");
+    }
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION process{};
@@ -115,6 +124,47 @@ void restart_host(const Args& a, const fs::path& cwd, std::string target, const 
                         nullptr, cwd.c_str(), &si, &process))
         throw std::runtime_error("Cannot start fhwin (Windows error " + std::to_string(GetLastError()) + ").");
     CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
+    std::unique_ptr<void,decltype(&CloseHandle)> child(process.hProcess,CloseHandle);
+    if (handshake) {
+        HANDLE handles[] = {event.get(),child.get()};
+        if (WaitForMultipleObjects(2,handles,FALSE,30000) != WAIT_OBJECT_0)
+            throw std::runtime_error("Successor did not confirm startup. Staying here. Check /update status or /update rollback.");
+    }
+}
+
+SessionInfo branch_session(const SessionInfo& parent, const fs::path& cwd, ISessionStore* active) {
+    auto config = read_file(parent.dir / "config.json");
+    auto saved = Json::parse(config);
+    if (saved.contains("control_window")) throw std::runtime_error("A fixed-control trial cannot branch.");
+    auto native = saved.value("paper", false) ? saved.value("wire", "responses") : "";
+    auto lock = active ? nullptr : open_session(parent.dir, {}, native);
+    auto& source = active ? *active : *lock;
+    source.checkpoint();
+    if (source.meta().value("edit_pending", false))
+        throw std::runtime_error("Finish validation of the pending context edit before branching.");
+    auto id = unique_id();
+    auto dir = parent.dir.parent_path() / id;
+    auto now = unix_ms();
+    if (!fs::create_directory(dir)) throw std::runtime_error("Session ID collision.");
+    ensure_dir(dir / ".state"); ensure_dir(dir / "log"); ensure_dir(dir / "log/outputs");
+    atomic_write(dir / "config.json", config);
+    atomic_write(dir / "task.md", read_file(parent.dir / "task.md"));
+    atomic_write(dir / "prompt.md", freehand_prompt(dir, saved.value("wire", "responses")));
+    {
+        auto branch = open_session(dir, {}, native);
+        for (const auto& item : source.items()) branch->append(item);
+        // Preserve accumulated usage and budget, not the parent's checkpoint IDs.
+        branch->meta() = source.meta();
+        branch->meta().erase("context_snapshot");
+        branch->meta().erase("generation");
+        branch->meta()["updated_ms"] = now;
+        branch->checkpoint();
+    }
+    std::string archive_data;
+    for (const auto& row : history(parent.dir)) archive_data += row.dump() + "\n";
+    atomic_write(archive(dir), archive_data);
+    // Publish last so a partial fork is never offered by sessions().
+    atomic_write(dir / "session.json", Json{{"id",id},{"parent",parent.id},{"cwd",utf8(cwd)},{"created_ms",now}}.dump());
+    return {dir,id,now};
 }
 } // namespace fh::cli

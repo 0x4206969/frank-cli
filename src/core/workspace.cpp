@@ -1,0 +1,346 @@
+#include "core/workspace.hpp"
+#include "win32/files.hpp"
+#include <windows.h>
+#include <algorithm>
+#include <set>
+#include <sstream>
+
+namespace fh {
+namespace {
+constexpr size_t max_file = 16 << 20, max_total = 256 << 20;
+using Names = std::set<std::string>;
+std::string lower(std::string s) {
+    for (char& c : s) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
+    return s;
+}
+
+bool exclude(const std::string& name, const Names& ignored) {
+    static const Names skip = {".git", ".hg", ".svn", ".vs", ".idea", ".vscode", "out", "build", "dist",
+        "node_modules", "vcpkg_installed", ".venv", "__pycache__", ".cache", "target", ".state", ".fhwin",
+        ".freehand", "freehandcpp", ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".config", ".docker",
+        ".npmrc", ".pypirc", ".netrc", "_netrc", ".gitconfig", ".git-credentials", ".bash_history", ".python_history", "appsettings.json", "config.yaml", "config.yml", "config.toml", "id_rsa", "id_ed25519",
+        "id_ecdsa", "id_dsa", "auth.json", "settings.json", "trust.json", "config.json", "session.json",
+        "session_handoff.md", "implementation_plan.md", ".fhwinignore"};
+    auto s = lower(name);
+    if (skip.contains(s) || ignored.contains(s) || s.starts_with(".env") || s.starts_with("transcript")) return true;
+    for (auto part : {"credential", "secret", "token", "password", "api_key", "apikey", "api-key", ".env.", ".sqlite"})
+        if (s.find(part) != s.npos) return true;
+    for (auto suffix : {".env", ".dpapi", ".pem", ".key", ".pfx", ".p12", ".jks", ".kdbx", ".db", ".log",
+                        ".local.json", ".local", ".tfstate", ".tfvars", ".jsonl", ".obj", ".exe", ".dll", ".pdb", ".zip"})
+        if (s.ends_with(suffix)) return true;
+    return false;
+}
+
+Names exclusions(const fs::path& root) {
+    Names names;
+    auto file = root / ".fhwinignore";
+    if (fs::exists(file)) {
+        std::istringstream input(read_file(file));
+        for (std::string line; std::getline(input, line);) {
+            if (line.ends_with('\r')) line.pop_back();
+            if (line.empty() || line[0] == '#') continue;
+            if (line.find_first_of("/\\*?") != line.npos)
+                throw std::runtime_error("Use literal file or folder names in .fhwinignore, one per line.");
+            names.insert(lower(line));
+        }
+    }
+    return names;
+}
+
+bool sensitive(std::string_view bytes) {
+    for (auto marker : {"-----BEGIN " "PRIVATE KEY-----", "-----BEGIN " "RSA PRIVATE KEY-----",
+                        "-----BEGIN " "OPENSSH PRIVATE KEY-----", "-----BEGIN " "EC PRIVATE KEY-----",
+                        "OPENAI_API_KEY" "=", "GITHUB_TOKEN" "=", "AWS_SECRET_ACCESS_KEY" "="})
+        if (bytes.find(marker) != bytes.npos) return true;
+    for (std::string_view prefix : {"github_pat_", "sk-", "ghp_", "gho_", "ghs_", "AKIA"}) {
+        auto rest = bytes;
+        for (auto pos = rest.find(prefix); pos != rest.npos; pos = rest.find(prefix)) {
+            rest.remove_prefix(pos + prefix.size());
+            if (rest.size() >= 16 && rest.find_first_not_of(
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") >= 16) return true;
+        }
+    }
+    return false;
+}
+
+bool hash_ok(const std::string& key) {
+    return key.size() == 64 && key.find_first_not_of("0123456789abcdef") == key.npos;
+}
+
+// Revalidate saved names even though they came from the private store. Reject
+// device/ADS names, traversal, Win32 normalization and ignored path components.
+fs::path checked_path(const std::string& name, const Names& ignored) {
+    auto rel = fs::path(widen(name));
+    if (rel.empty() || rel.has_root_path() || name.find_first_of("\\:<>\"|?*") != name.npos ||
+        name.find('\0') != name.npos || utf8(rel) != name) throw std::runtime_error("Invalid snapshot path.");
+    for (auto& part : rel) {
+        auto s = utf8(part);
+        auto stem = lower(s.substr(0, s.find('.')));
+        while (stem.ends_with(' ')) stem.pop_back();
+        if (s.empty() || s.ends_with('.') || s.ends_with(' ') || exclude(s, ignored) ||
+            stem == "con" || stem == "aux" || stem == "prn" || stem == "nul" || stem == "conin$" || stem == "conout$" ||
+            ((stem.starts_with("com") || stem.starts_with("lpt")) && stem.size() == 4 && isdigit((unsigned char)stem[3])))
+            throw std::runtime_error("Unsafe or excluded snapshot path: " + name);
+    }
+    return rel;
+}
+
+DWORD attributes(const fs::path& p) {
+    auto attr = GetFileAttributesW(p.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        auto code = GetLastError();
+        if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND)
+            throw std::runtime_error("Cannot inspect " + utf8(p));
+    }
+    return attr;
+}
+
+// Never create a directory during preflight. Inspect parents individually so a
+// junction inserted after capture cannot silently direct a restore elsewhere.
+fs::path verify(const fs::path& root, const fs::path& rel, const std::string& expected, bool create) {
+    auto parent = root;
+    ensure_dir(root);
+    for (const auto& part : rel.parent_path()) {
+        parent /= part;
+        auto a = attributes(parent);
+        if (a == INVALID_FILE_ATTRIBUTES) {
+            if (create) ensure_dir(parent);
+            else if (expected.empty()) return root / rel;
+            else throw std::runtime_error("Missing directory: " + utf8(parent));
+        } else if (!(a & FILE_ATTRIBUTE_DIRECTORY) || (a & FILE_ATTRIBUTE_REPARSE_POINT))
+            throw std::runtime_error("Unsafe directory: " + utf8(parent));
+    }
+    auto path = root / rel;
+    auto a = attributes(path);
+    if (a == INVALID_FILE_ATTRIBUTES ? !expected.empty() :
+        (expected.empty() || (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY)) ||
+         fs::hard_link_count(path) != 1 || fs::file_size(path) > max_file || digest(read_file(path)) != expected))
+        throw std::runtime_error("Workspace conflict: " + utf8(rel));
+    return path;
+}
+} // namespace
+
+struct Workspace::Lock {
+    HANDLE h;
+    explicit Lock(const fs::path& path) : h(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+        OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)) {
+        if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("Workspace busy or lock unavailable.");
+    }
+    ~Lock() { CloseHandle(h); }
+};
+
+Workspace::Workspace(const fs::path& home, const fs::path& cwd, std::string session)
+    : root_(local_path(fs::canonical(cwd))), session_(std::move(session)) {
+    if (root_ == root_.root_path()) throw std::runtime_error("Select a project, not the entire drive.");
+    for (auto p = fs::canonical(home);; p = p.parent_path()) {
+        if (fs::equivalent(p, root_)) throw std::runtime_error("Put --home outside the workspace.");
+        if (p == p.root_path()) break;
+    }
+    for (auto p = root_;; p = p.parent_path()) {
+        if (fs::equivalent(p, home)) throw std::runtime_error("Do not snapshot inside the private application home.");
+        if (p == p.root_path()) break;
+    }
+    auto key = digest(utf8(root_));
+    lock_ = std::make_unique<Lock>(home / "locks" / (key + ".workspace"));
+    dir_ = home / "workspaces" / key;
+    ensure_dir(dir_.parent_path()); ensure_dir(dir_); ensure_dir(dir_ / "objects");
+    auto path = dir_ / "index.json";
+    if (!fs::exists(path)) return;
+    auto index = Json::parse(read_file(path));
+    points_ = index.at("points").get<decltype(points_)>();
+    steps_ = index.at("steps").get<decltype(steps_)>();
+    cursor_ = index.at("cursor").get<size_t>();
+    if (index.at("root") != utf8(root_) || cursor_ > steps_.size()) throw std::runtime_error("Invalid workspace index.");
+}
+Workspace::~Workspace() = default;
+
+void Workspace::publish() const {
+    atomic_write(dir_ / "index.json", Json{{"root", utf8(root_)}, {"points", points_}, {"steps", steps_}, {"cursor", cursor_}}.dump());
+}
+std::string Workspace::put(std::string_view data) const {
+    auto key = digest(data);
+    auto path = dir_ / "objects" / key;
+    if (!fs::exists(path)) atomic_write(path, data);
+    else if (digest(read_file(path)) != key) throw std::runtime_error("Damaged snapshot object.");
+    return key;
+}
+std::string Workspace::contents(const std::string& key) const {
+    if (key.empty()) return {};
+    if (!hash_ok(key)) throw std::runtime_error("Invalid object digest.");
+    auto data = read_file(dir_ / "objects" / key);
+    if (digest(data) != key) throw std::runtime_error("Damaged snapshot object.");
+    return data;
+}
+
+Workspace::Tree Workspace::scan() const {
+    // The shell ran between scans. Refuse replaced directories before reading
+    // project bytes or writing any more objects.
+    for (auto path : {root_, dir_.parent_path(), dir_, dir_ / "objects"}) {
+        auto a = attributes(path);
+        if (!(a & FILE_ATTRIBUTE_DIRECTORY) || (a & FILE_ATTRIBUTE_REPARSE_POINT) || fs::canonical(path) != path)
+            throw std::runtime_error("Unsafe workspace directory: " + utf8(path));
+    }
+    auto ignored = exclusions(root_);
+    Tree tree;
+    size_t total = 0;
+    skipped_ = 0;
+    for (fs::recursive_directory_iterator it(root_), end; it != end; ++it) {
+        const auto& p = it->path();
+        auto a = attributes(p);
+        if (a == INVALID_FILE_ATTRIBUTES) throw std::runtime_error("Workspace changed while scanning.");
+        if (exclude(utf8(p.filename()), ignored) || (a & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            it.disable_recursion_pending(); ++skipped_; continue;
+        }
+        if (a & FILE_ATTRIBUTE_DIRECTORY) continue;
+        auto name = utf8(p.lexically_relative(root_));
+        checked_path(name, ignored);
+        auto size = fs::file_size(p);
+        if (size > max_file || fs::hard_link_count(p) != 1) { ++skipped_; continue; }
+        if ((total += size) > max_total || tree.size() >= 50000)
+            throw std::runtime_error("Snapshot limit exceeded. Add folder names to .fhwinignore.");
+        auto data = read_file(p);
+        if (data.size() != size) throw std::runtime_error("Workspace changed while scanning.");
+        if (sensitive(data)) { ++skipped_; continue; }
+        tree.emplace(name, put(data));
+    }
+    return tree;
+}
+Workspace::Tree Workspace::load(size_t i) const {
+    if (i >= points_.size()) throw std::runtime_error("Missing snapshot.");
+    auto tree = Json::parse(contents(points_[i].tree)).get<Tree>();
+    for (auto& [name,key] : tree) {
+        checked_path(name, {});
+        if (!hash_ok(key)) throw std::runtime_error("Invalid snapshot object.");
+    }
+    return tree;
+}
+size_t Workspace::lookup(std::string_view prefix) const {
+    size_t found = points_.size();
+    for (size_t i = 0; i < points_.size(); ++i) if (points_[i].id.starts_with(prefix)) {
+        if (found != points_.size() || prefix.empty()) throw std::invalid_argument("Specify a unique snapshot ID.");
+        found = i;
+    }
+    if (found == points_.size()) throw std::invalid_argument("Unknown snapshot ID.");
+    return found;
+}
+Checkpoint Workspace::remember(const Tree& tree, std::string kind) {
+    points_.push_back({unique_id(), put(Json(tree).dump()), session_, std::move(kind), unix_ms()});
+    return points_.back();
+}
+Checkpoint Workspace::save(std::string kind) {
+    auto point = remember(scan(), std::move(kind));
+    publish();
+    return point;
+}
+Changes Workspace::finish(const Checkpoint& before) {
+    auto i = lookup(before.id);
+    auto after = scan();
+    auto changes = compare(load(i), after);
+    remember(after, "after");
+    if (!changes.empty()) {
+        steps_.resize(cursor_);
+        steps_.emplace_back(i, points_.size()-1);
+        ++cursor_;
+    }
+    publish();
+    return changes;
+}
+Changes Workspace::compare(const Tree& from, const Tree& to) {
+    Changes changes;
+    for (auto& [path,key] : from) {
+        auto it = to.find(path);
+        if (it == to.end() || it->second != key)
+            changes.push_back({path, key, it == to.end() ? "" : it->second});
+    }
+    for (auto& [path,key] : to) if (!from.contains(path)) changes.push_back({path, {}, key});
+    return changes;
+}
+Changes Workspace::diff(std::string_view selector) const {
+    if (!selector.empty() && selector != "all") return compare(load(lookup(selector)), scan());
+    for (size_t n = 0; n < points_.size(); ++n) {
+        auto i = selector == "all" ? n : points_.size()-1-n;
+        if (!session_.empty() && points_[i].session != session_) continue;
+        if (selector == "all" && points_[i].kind == "before") return compare(load(i), scan());
+        if (selector.empty() && i && points_[i].kind == "after" && points_[i-1].kind == "before")
+            return compare(load(i-1), load(i));
+    }
+    throw std::runtime_error("No matching request snapshots.");
+}
+
+bool Workspace::undo(size_t count, bool redo, const Confirm& confirm) {
+    if (!count || count > (redo ? steps_.size()-cursor_ : cursor_))
+        throw std::invalid_argument("Not enough workspace changes for this operation.");
+    const auto current = scan();
+    auto target = current;
+    auto cursor = cursor_;
+    // Simulate the entire sequence before touching disk. An intervening edit
+    // between two requests on the same path is a conflict, not part of undo.
+    while (count--) {
+        auto [a,b] = steps_.at(redo ? cursor++ : --cursor);
+        if (!redo) std::swap(a,b);
+        for (auto& ch : compare(load(a), load(b))) {
+            auto it = target.find(ch.name);
+            if ((it == target.end() ? "" : it->second) != ch.before)
+                throw std::runtime_error("Workspace conflict: " + ch.name + ". Independent changes retained.");
+            if (ch.after.empty()) target.erase(ch.name);
+            else target[ch.name] = ch.after;
+        }
+    }
+    return apply(current, target, cursor, false, confirm);
+}
+bool Workspace::restore(std::string_view prefix, const Confirm& confirm) {
+    auto target = load(lookup(prefix));
+    return apply(scan(), target, cursor_, true, confirm);
+}
+
+bool Workspace::apply(const Tree& from, const Tree& to, size_t cursor, bool restoring, const Confirm& confirm) {
+    auto changes = compare(from, to);
+    if (changes.empty() && restoring) return false;
+    if (restoring) {
+        auto latest = load(points_.size()-1);
+        for (auto& ch : changes) {
+            auto it = latest.find(ch.name);
+            ch.independent = (it == latest.end() ? "" : it->second) != ch.before;
+        }
+    }
+    auto ignored = exclusions(root_);
+    for (auto& ch : changes) {
+        verify(root_, checked_path(ch.name, ignored), ch.before, false);
+        (void)contents(ch.after);
+    }
+    if (!confirm(changes)) return false;
+    if (ignored != exclusions(root_) || scan() != from)
+        throw std::runtime_error("Workspace changed during confirmation. Nothing restored.");
+    auto backup = remember(from, "backup");
+    publish(); // durable recovery point even on process termination mid-write
+    auto replace = [&](const Change& ch, bool reverse) {
+        auto& before = reverse ? ch.after : ch.before;
+        auto& after = reverse ? ch.before : ch.after;
+        auto data = contents(after);
+        auto path = verify(root_, checked_path(ch.name, ignored), before, true);
+        if (!after.empty()) atomic_write(path, data, before.empty());
+        else if (!DeleteFileW(path.c_str())) throw std::runtime_error("Cannot delete " + ch.name);
+    };
+    size_t written = 0;
+    try {
+        for (auto& ch : changes) { replace(ch, false); ++written; }
+        if (restoring) {
+            steps_.resize(cursor_);
+            steps_.emplace_back(points_.size()-1, points_.size());
+            ++cursor;
+        }
+        remember(to, restoring ? "restore" : cursor < cursor_ ? "undo" : "redo");
+        cursor_ = cursor;
+        publish();
+    } catch (...) {
+        bool partial = false;
+        while (written) {
+            try { replace(changes[--written], true); }
+            catch (...) { partial = true; }
+        }
+        if (partial) throw std::runtime_error("Partial rollback. Inspect /diff " + backup.id + " before restoring.");
+        throw;
+    }
+    return true;
+}
+} // namespace fh

@@ -4,6 +4,8 @@ A native Windows 11 x64 coding agent in C++20, inspired by [Microsoft FreeHand](
 
 The optional **[paper profile and evaluation toolkit](research/README.md)** uses `--paper -p TASK` for the Appendix B loop, raw provider-native transcripts and cost accounting. The build preset `paper` does not force the runtime flag. Legacy sessions keep their own format.
 
+New development and paper sessions share the exact Microsoft FreeHand **base prompt**. [Runtime audit and paired benchmarks](research/fidelity.md) describe what still differs from Microsoft's interactive app and from the paper. The MIT notice for the bundled prompt is included in source and releases.
+
 ## Run the preview
 
 Extract the ZIP to a directory you control. Install [Git for Windows](https://gitforwindows.org/) if needed. The executable includes its C++ runtime. It can run without Python, Node.js or WSL.
@@ -67,12 +69,17 @@ Run `fhwin` in Windows Terminal and type `/help`. The startup banner and live st
 
 | Command | Behavior |
 | --- | --- |
+| `/prompt` | Show the system instructions in use or the saved session selected for resume. Before creation, show the template with its two placeholders. This is not the tool schema, conversation or transient memory. |
+| `/runtime` | Show the profile, prompt match, tool and transcript format, first-message prefix, auto-trim, recall, summaries, meter and snapshots. No provider request. |
+| `/prompt migrate` | After `yes`, back up this session’s prompt under `.state/prompt-<id>.md` and adopt the current base for subsequent calls. No transcript conversion, new model, replay or history deletion. Backups are private; to revert, close the session and copy the backup over its `prompt.md`. |
 | `/model` | Select by number or type a Responses model ID. ChatGPT lists visible models from the service. API/custom endpoints accept the model ID you supply. `/model default` removes the project override. Changing model starts a new session, keeping the old one resumable. |
 | `/thinking` | Pick `default`, `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `/thinking high` changes the next request without resetting history. `default` omits `reasoning.effort`. Support varies by model and provider. |
 | `/persist on` | Pin this project’s interactive conversation, starting with the current session or the next one you open. The next interactive launch resumes it on your first task. `/persist off` stops automatic resume; `/persist` shows the setting. |
 | `/new` | Start fresh on the next task. Does not delete saved history. |
 | `/tools` | Toggle result previews. `/tools on` expands completed command results, `/tools off` collapses them, `/tools last` displays the latest preview. Output can include sensitive data. |
 | `/status` | Show sign-in and current session settings. |
+
+Use `--no-project-context` to omit the working-directory and trusted project-file prefix on the first user message without disabling workspace recovery. It does not remove existing messages. A new branch gets the current base prompt with its own path; resuming an existing session keeps its saved prompt.
 
 Interactive model and effort choices are saved per working directory under `projects.json` in the private data folder. Persistence is opt-in and does not change trust or automatically execute tasks. The pinned session must be closed in other windows and still match the provider and login. Use `/new` if the pin is unavailable. `--persistent` enables pinning; `--new` skips the pin; `-c` and `--resume` explicitly select a session. `-p` does not use interactive preferences or change the pin. Set `--model NAME` and `--thinking LEVEL` for command-line overrides, or `model` and `thinking` in `settings.json` for defaults.
 
@@ -84,13 +91,70 @@ Set `$env:NO_COLOR = '1'` or `$env:TERM = 'dumb'` to stream raw Markdown without
 
 ### Automatic handoff and exchange history
 
-Run `./start.ps1` in the project directory. It builds the paper preset if missing and starts `fhwin --persistent`. `./start.ps1 -Rebuild` builds and tests first (close the previous copy of that build). For a one-time migration, `./start.ps1 -Resume FULL_SESSION_ID` waits for the previous writer to exit, then selects and pins that session. Ordinary starts need no ID. Running the executable directly respects `/persist off`.
+Run `./start.ps1` in the project directory. It uses the verified local selection, builds if missing and starts `fhwin --persistent`. `./start.ps1 -Rebuild` builds and tests a new, separate copy first. For a one-time migration, `./start.ps1 -Resume FULL_SESSION_ID` waits for the previous writer to exit, then selects and pins that session. Ordinary starts need no ID. Running the executable directly respects `/persist off`.
 
 - `/restart` starts a successor console with the same project and session. `/restart D:\path\to\fhwin.exe` switches to a new trusted build after confirmation. The old host releases its lock; background shell jobs do not transfer. One-time execution consent is not carried over.
 - `/sessions` lists this project's session IDs. `/resume PREFIX` selects a session; `/new` starts fresh. Provider, project and login checks still apply before submitting a task.
 - `/history` lists exchanges. `/history 3` reads the third saved task and reply. `/handoff` shows the latest in full. `fhwin history --resume PREFIX --json` exports private records to stdout, one per line.
-- New builds append each returned result and original prompt to `log/history.jsonl` in that session. It is not the editable transcript, a model-generated summary, or a command replay queue. The model still gets only its session transcript. The first use of an older session imports user and assistant messages still present in its saved checkpoint. Already deleted messages cannot be reconstructed. A hard crash can leave an unfinished task without an archive entry.
+- New builds append each returned result and original prompt to `log/history.jsonl` in that session. It is not the editable transcript, a model-generated summary, or a command replay queue. Old exchanges are not automatically retrieved unless you opt in to memory recall. The first use of an older session imports user and assistant messages still present in its saved checkpoint. Already deleted messages cannot be reconstructed. A hard crash can leave an unfinished task without an archive entry.
 - **Privacy:** prompts and replies may contain secrets. History remains locally even after transcript edits. Resuming displays a short preview and restores up to 100 prior prompts to the editor. Login and slash commands are not archived as tasks. Keep the data folder private; `/persist off` disables automatic resume, not storage.
+
+### Local updates from a source checkout (v0.6 preview)
+
+You can keep working in the same conversation as the CLI evolves. From the fhwin source directory in PowerShell:
+
+```powershell
+.\update.ps1 Status
+.\update.ps1 Build    # fresh x64 Release + CTest + startup check; select only on success
+.\start.ps1           # launch the selected build with persistence enabled
+```
+
+Already in an older host? Run the build in another terminal. Use `./update.ps1 Resolve` to print its full path, then `/restart FULL_PATH_TO_FHWIN.EXE` in the old host. This avoids starting two writers. In the new host:
+
+| Command | Behavior |
+| --- | --- |
+| `/update` | Confirm execution of **local build scripts**, build and select a fresh candidate, then confirm restart separately. Declining restart keeps this console running. |
+| `/update status` | Show running and selected executables. |
+| `/update restart` | Switch to the selected build without rebuilding. |
+| `/update rollback` | Select the previous executable and offer a restart. From PowerShell use `./update.ps1 Rollback`. This does **not** undo file edits or session changes. |
+| `/update evaluate` | Compare the selected binary with a freshly tested one without switching. |
+| `/update accept` | Select a qualifying evaluated binary, then offer a restart. |
+
+Source commands locate the checkout relative to the **running executable**, not the project being edited. They neither pull nor publish code. Build tools may fetch missing dependencies. Source builds require the development prerequisites below, including Node and Git. Local builds reuse an existing static `out/windows/vcpkg_installed` when available. Run a normal Windows preset build to refresh those dependencies if the manifest changes.
+
+Each build gets a separate `out/local/<id>` directory. A single updater lock serializes changes. Selection uses an atomic `active.json` replacement with SHA-256 verification; on first use the launcher recognizes an existing `recovery` or `windows` build. This protects against accidental corruption, **not** a malicious checkout or user who can rewrite the scripts and hashes. Use a trusted checkout. Builds remain on disk: only delete old directories that are neither running, selected, previous nor pending review. If the selection record is damaged, launch a known-good binary directly. A managed restart waits up to 30 seconds for the successor console to initialize and load the session recap. This is not a provider health check. Legacy builds and arbitrary explicit paths do not acknowledge startup. The old host stays available on a detected startup failure; use rollback if needed.
+
+### Project notes and recall
+
+`/memory` lists private project notes. Use `/memory save TEXT`, `/memory edit ID TEXT`, `/memory forget ID`, `/memory pin ID`, `/memory unpin ID`. Notes are stored in plaintext under the private home, outside the project. Limit: 500 notes, 600 UTF-8 bytes each. Do not store credentials. `/memory search WORDS` previews ranked notes and FTS5 conversation excerpts locally. Matching is keyword based, not embeddings. Pinned notes get priority even when query terms do not match.
+
+Automatic recall is **off on startup**. `/memory auto notes` asks permission to send selected notes to the configured provider on each interactive request; `/memory auto history` additionally permits excerpts from other sessions of this project. `/memory auto off` stops future retrieval. Consent lasts until disabled or the process exits, including when switching sessions. It does not apply to `-p`, workers, or paper mode. At most four notes and three different other sessions are considered for a combined 2,400-byte reference budget. The timeline reports `memory` separately. References are labeled untrusted and added only to the outgoing request, not stored as new user instructions. **This is not a security boundary:** a provider sees supplied text and may repeat it in replies or act on it. Forgetting a note does not erase existing conversations, replies or backups.
+
+### Console browser
+
+`/browse` opens the conversation in a temporary full-screen Windows console buffer. `/browse sessions` selects a project session; `/browse diff` selects a changed file and shows changed lines; `/browse tools` inspects the last tool result. Type to filter, use arrows, Page Up/Down, Home/End or the mouse wheel, Left/Right for long lines, Enter to select, Esc to return. `/model`, `/thinking` and `/theme` use the same picker. `/model NAME` still accepts custom IDs. Choose `default`, `violet` or `contrast` for the project palette. Ctrl+V or Shift+Insert pastes a draft where the host terminal passes those keys through. The normal live transcript still uses native console scrollback and the existing line editor.
+
+### Parallel workers (explicit host execution)
+
+From a **trusted Git repository** with a commit, in PowerShell:
+
+```powershell
+& 'D:\path\to\parallel.ps1' -Fhwin 'D:\path\to\fhwin.exe' `
+    -Tasks @('Add unit tests for the parser','Update command documentation') `
+    -MaxTurns 8 -DeadlineSeconds 900 -AllowHostExec
+```
+
+This runs two to four independent, billable `fhwin -p` processes using your ordinary provider configuration, each in its own detached worktree at the same HEAD. Uncommitted changes are **not included**. This is filesystem separation for development, **not a sandbox**: workers can run commands as you, access the network, other files, and shared Git metadata. Do not use it with untrusted projects. Each worker has its own session, context, workspace recovery and turn limit. An optional API-only `-TotalBudgetUsd` divides a soft spend cap equally (requires pricing; an individual request can overshoot). On timeout or worker failure the script attempts to stop outstanding process trees. No automatic merge, publishing or worktree deletion.
+
+Inspect `summary.json` in the printed temporary directory for wall time, token and cost data and per-worker timings. Review `fhwin history`, `git status`, commits and untracked files in each worktree. Overlap warnings compare changed paths, not semantic conflicts or ignored files. Save any wanted changes before `git worktree remove PATH`. Remove temporary reports separately when finished.
+
+### Measured self-improvement (supervised)
+
+In a trusted fhwin checkout with snapshots on, `/improve GOAL` requests one focused change using the normal model and host tools, then asks whether to run **the modified checkout's scripts**. Decline to review `/diff` first. `/update evaluate` also works independently. It builds, runs CTest, then alternates the selected and candidate executables three times on the native benchmark suite. Compare the median of each program's three medians. Eligibility requires at least one improvement over both 10% and 50 microseconds, and no slowdown over both 25% and 250 microseconds. The per-build `comparison.json` contains the evidence; results depend on load and do not establish overall task quality. A failed gate does not select the build or revert your files. Review the tests, `/diff`, and measurements before `/update accept`; use `/undo` for source recovery. The ordinary `/update` path is for functional updates, not performance gating. No unattended improvement loop is enabled.
+
+### Optional per-user ZIP installation
+
+Verify the downloaded ZIP against a trusted checksum before extracting. Run `./install.ps1` **from the extracted package** to install the CLI and worker script under `%LOCALAPPDATA%\Programs\fhwin`. Launch with `& "$env:LOCALAPPDATA\Programs\fhwin\fhwin.ps1"`. Run the installer from a later verified ZIP to switch versions, or `./install.ps1 -Rollback` to select the prior one. Use the same `-Destination` each time if customized. Installs do not edit PATH, require elevation, register services or touch session data. The research toolkit stays in the ZIP. To uninstall, close running copies and remove only the dedicated installation directory. ZIP builds do not run the source updater.
 
 ### Working context (v0.3)
 
@@ -98,7 +162,7 @@ Run `./start.ps1` in the project directory. It builds the paper preset if missin
 
 | Interactive command | Effect |
 | --- | --- |
-| `/context` or `/context stats` | Last measured provider input tokens, counts and compact JSON bytes by category, edit and pairing status. Bytes are **not** per-category token counts. The last measurement may predate edits, and includes provider framing, instructions and tools. |
+| `/context` or `/context stats` | Last measured provider input tokens, counts and compact JSON bytes by category, edit and pairing status. For a proposed local trim, see the complete items and JSON bytes before the first change (`trim_prefix_items`, `trim_prefix_bytes`). An early change may reduce prefix reuse. These are **not** cache-hit estimates or per-category token counts. The last measurement may predate edits, and includes provider framing, instructions and tools. |
 | `/context preview` | Show eligible tool result indices and sizes without changing anything. Indices start at zero. |
 | `/context trim` | No network request. Preserve the newest eight tool outputs plus all messages and calls. Shorten older text results of at least 2 KiB to a marked UTF-8-safe head and tail, at most 320 bytes each. The originals stay in the pre-trim snapshot. |
 | `/context auto 80000` | Opt into local trimming before a request when the last measured input was at least 80,000 tokens. Use your own threshold. Off by default; `/context auto` shows it and `/context auto off` disables it. Interactive project setting only. It never schedules a summary request or guarantees the next request will fit. |
@@ -108,9 +172,51 @@ Run `./start.ps1` in the project directory. It builds the paper preset if missin
 | `/context recall ID N` | Restore just the result at index N in the pre-trim snapshot ID. Only a matching shortened result can be replaced. No shell is launched. If local auto-trim is enabled, turn it off before recalling an old result to keep it in context. |
 | `/context restore ID` | Replace the whole working set after confirmation, backing up the current one. Does not rewind usage counters or replay commands. |
 
+See the [memory and context review](research/memory.md) for what trimming hides, how to recover evidence and why smaller history does not guarantee lower cost. The [memory-v1 benchmark](research/memory-v1.md) tests these behaviors offline with disposable projects. The [memory-v2 comparison](research/memory-v2.md) measures retrieval coverage, source attribution and conflicting evidence under the same byte limit.
+
 Edits are backed up in `.state/context/ID.json` in the private session. A command-run edit only replaces the prefix that existed before that turn; newer calls and results remain. The next provider request validates the candidate. A history rejection rolls back once, preserving later host additions. Refused, incomplete, tool-bearing or non-shrinking summaries are not installed. Concurrent transcript changes take precedence. The host checks serialized size, not actual token savings. A summary can lose details and the full summary input can still exceed the provider's limit. Try local trimming first. **Snapshots can be large and contain sensitive material**; they are not automatically expired. Keep the data directory private.
 
 Design references: [Microsoft FreeHand's editable transcript](https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/agent.py), [optional compactor](https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/compaction.py), and the [Freehand paper, Table 8 and ablations](https://arxiv.org/html/2612.02442v1). The paper reports different editing frequencies across tasks, not a universal threshold. This port therefore preserves the model's native edit interface by default. Local selective recall and opt-in text trimming are Windows-host additions. Unlike upstream's token-target compactor, our summary cut uses whole user requests and never intentionally splits a request. There is no automatic paid summarization.
+
+### Workspace recovery (v0.5)
+
+By default, each normal development request (interactive or `-p`) saves a **before** checkpoint before contacting the provider and an **after** checkpoint when it finishes, including ordinary failures and cancellation. The two scans appear as `workspace_before` and `workspace_after` in the timeline. `--paper` omits this extra work; `--no-snapshots` explicitly opts out for a normal invocation. Snapshots do not require Git and never change the index, commits or branches.
+
+| In the terminal | What it does |
+| --- | --- |
+| `/changes` | List added, modified and deleted files and line counts for the last captured request. |
+| `/diff` or `/review` | Browse that diff with `n`, `p`, a file number, or Enter to close. Text has line numbers and colors. Binary and large files are labeled, not decoded. |
+| `/diff all` | Compare the first before checkpoint of the selected session with **current disk**, including independent changes. Without a selected session it starts at the project's first request. |
+| `/snapshot` | Save a manual checkpoint, even before starting a conversation. |
+| `/snapshots` | Browse project checkpoints newest first and enter a unique ID prefix to compare. `/diff ID` also compares that checkpoint with disk. |
+| `/undo [N]`, `/redo [N]` | Reverse or reapply the last N **file-changing** requests/restores across the project. Unrelated paths are left alone. New changes discard the redo stack, not saved checkpoints. |
+| `/restore ID` | Preview a **full** checkpoint restore, including independent files. `D` means deletion; paths changed since the latest capture are marked. |
+
+**Before confirming**, check the complete path list. Undo/redo refuses conflicts, including intervening edits between requests. A full restore is intentionally different: it can remove newer files or overwrite your own changes. All three require typing `yes`, recheck disk after confirmation, and save a backup first. Writes are atomic per file, not across the whole tree. If a write fails, fhwin attempts to roll back earlier writes. If the process dies, inspect `/snapshots` and `/diff ID` for the preceding `backup` or `before` checkpoint. No commands are replayed. Restoring files never changes model context or usage. Avoid concurrent editors/builds during capture and restore: this is not filesystem isolation. Changes made **during** a request, including background jobs, cannot be attributed to an author.
+
+**Privacy and coverage:** Use a dedicated `FHWIN_HOME` outside the project. Snapshots live in `workspaces/<project hash>` there, with SHA-256 deduplication and one writer per project. Contents are local, not encrypted or automatically expired. The scanner includes untracked files and **does not interpret `.gitignore`**. Before first use, add sensitive or generated file/directory names to `.fhwinignore` in the project root (one literal basename per line, applies at all depths, `#` for comments, no paths or wildcards). Default exclusions include Git metadata, `out`, `build`, `node_modules`, common credential/config filenames, some common key signatures and linked files/directories. These are heuristics, **not a guarantee** against capturing secrets. For sensitive projects disable capture. Use a private, access-controlled directory and do not publish it. With all instances closed you can remove the project's workspace store to permanently discard its recovery history.
+
+Only regular files up to 16 MiB are covered, not empty directories, links, metadata, alternate streams, the Git database or files outside this directory. The capture limit is 50,000 files / 256 MiB per scan. Excess totals, unreadable files or an unavailable before checkpoint stop a normal request; if the after scan fails, the before checkpoint remains. Structural file/directory swaps, case-only renames and locked/read-only paths may require manual recovery. Text previews are limited to 1 MiB combined, 2,000 changed lines and 500 bytes per line; large comparisons use a labeled changed-span estimate. These preview limits do not truncate stored bytes.
+
+### Branching and local history search
+
+- `/branch` creates and switches to an independent continuation. `fhwin branch [--resume ID] [--json]` forks the latest or selected session and prints the new ID. Resume with the original provider options. The child inherits transcript, exchange archive, configuration, usage and budget, not running tools, old output files, timeline or context backups. Its prompt points to its own transcript. Pending edits need validation first. **Branches share the project files and undo stack**, not a Git worktree.
+- `/history search build failure` or `fhwin history search "build failure" --json` searches this directory's saved tasks and replies, not raw tool logs. It returns up to 30 ranked literal phrase matches with snippets, session IDs and exchange numbers. Use `/resume ID` then `/history N` to read one. No model or remote search service is used.
+- Windows SQLite FTS5 indexes exchanges on demand in `history-<project hash>.sqlite` under the private home. Changed archives are refreshed and removed sessions dropped on the next search. Treat indexes as private, like transcripts; close fhwin and delete an index to rebuild it. Deleting a session does not erase its copies in other branches.
+
+### Native performance checks
+
+Use `/performance` or `fhwin performance [--resume ID] [--json]` for session action counts, totals, peaks, the five slowest individual steps and cache usage. Percentages use recorded action time, including partial submissions, not idle gaps or summary rows. Wall time sums completed submissions only. A branch starts a fresh timeline but inherits the parent's token counters.
+
+```powershell
+& $fh benchmark                 # offline, disposable project, no API calls
+& $fh benchmark --baseline      # explicitly replace this home's benchmark-v1.json
+& $fh benchmark --check --json  # exit 3 on regression, 2 on missing/incompatible data
+```
+
+Each case runs one warm-up and nine timed samples. Cases exercise real Git Bash startup, 64 KiB atomic file round trips, deduplicated scans of 32 files, 4 MiB context trimming, session checkpoint/resume and rendering 1,000 lines to a memory sink. A regression requires a median increase of **both** more than 25% and more than 250 µs. Compare the same machine and build type under similar load; repeat suspicious results before drawing conclusions. On pull requests CI builds a compatible base on the **same runner** and runs the comparison automatically. Regressions generate warnings and a JSON artifact rather than blocking on noisy runner timings. A base predating the suite produces measurements only.
+
+For end-to-end testing from source, see [paired runtime comparisons and coding tasks](tests/compare-runtime.md). The ten offline tasks use scripted model replies and independent file and behavior checks. They test the clients, not model accuracy.
 
 ### Action timings
 
@@ -160,6 +266,7 @@ An optional `settings.json` in the data folder supplies defaults. An example con
 ```
 
 - Supply a full path to Git's `bin\bash.exe` via `--bash` or the `bash` setting if discovery fails.
+- `--direct-bash` is an experimental, per-invocation shortcut for standard x64 Git for Windows. It starts a **new** `usr\bin\bash.exe` for every command with the normal filtered environment plus Git's path and home setup. Supply the usual `bin\bash.exe` wrapper path to `--bash` even in this mode. Omit `--direct-bash` for the default wrapper, custom installers or `etc\git-bash.config`. Compare `fhwin benchmark` and `fhwin benchmark --direct-bash` offline; the two modes use separate saved baselines. See [paired launch measurements](research/bash.md).
 - For another Responses-compatible service set `--api-base https://example.org/v1`. The client appends `/responses`. For authenticated custom services explicitly select their own `--api-key-env NAME`. A changed endpoint never automatically receives the default key. Plain HTTP is permitted only on literal loopback addresses and carries no key.
 - Session resume requires the original working directory, endpoint, credential variable, ChatGPT registration if applicable, and model. Pass the original custom endpoint options again. The session remembers its initial limits and prices. Command-line overrides on resume apply to that invocation.
 - The default OpenAI model uses a local estimate based on [GPT-5.4 standard text rates](https://developers.openai.com/api/docs/models/gpt-5.4) checked on 20 December 2026. A request over 272,000 input tokens uses the long-context rates. Account discounts, regional or priority surcharges, and other services are excluded. Other models and gateways show unknown cost unless usage includes a reported cost or you supply prices.
@@ -168,7 +275,7 @@ An optional `settings.json` in the data folder supplies defaults. An example con
 
 ### Sessions and recovery
 
-Each folder under `sessions\` contains `task.md`, `prompt.md`, configuration, a provider-native `transcript.json` and logs. The editable file contains an object with an `items` array. The agent can edit this history through `$FREEHAND_SESSION/transcript.json`. Edits are checked before requests and after commands. A rejected history can roll back without losing current command results. Invalid edits are saved under `.state\`. When the provider reports a full context, shorten the transcript while keeping function call and result pairs together, then resume.
+Each folder under `sessions\` contains `task.md`, `prompt.md`, configuration, an editable `transcript.json` and logs. Development sessions use an object with an `items` array; paper sessions use a native array. The agent can edit this history through `$FREEHAND_SESSION/transcript.json`. Edits are checked before requests and after commands. A rejected history can roll back without losing current command results. Invalid edits are saved under `.state\`. When the provider reports a full context, shorten the transcript while keeping function call and result pairs together, then resume.
 
 Only one process can write a session at once. Pending commands are recorded before launch. A crash with uncertain command effects leaves an interruption record. The host never automatically replays that command. A model can still request new commands after resume. Treat session files as sensitive. They include raw command logs, task text, project contents the model read, and any secrets printed by tools.
 
@@ -187,6 +294,10 @@ The build script configures MSVC x64, builds, runs CTest and optionally creates 
 
 The tests use synthetic responses and a loopback server. They run real Git Bash processes in temporary workspaces, including a forced host exit, process-tree cancellation and a targeted console break. No paid model calls are needed.
 
+### Release checks
+
+The Windows workflow scans full history with checksum-pinned Gitleaks, builds and tests the CLI, scans the unpacked ZIP, verifies the version, and uploads a ZIP, SHA-256 sidecar and benchmark JSON. Pushes and pull requests **do not create releases**. To stage a draft after review, run **Windows CLI** manually on `main` with the draft option selected. Only that job gets repository write permission. It rechecks the checksum and requests an unpublished draft for the tested commit. Review the draft, tag and artifacts before publishing manually.
+
 ## Scope
 
-This preview focuses on the native CLI. It has no desktop or web UI, ACP, MCP, undo, automatic context summarization, or session interchange with the upstream Python app. The ZIP is unsigned. The implementation uses [nlohmann/json](https://github.com/nlohmann/json) and includes its license in the release package. Git for Windows is installed separately.
+This preview focuses on the native CLI. It has no desktop or web UI, ACP, MCP, automatic context summarization, or session interchange with the upstream Python app. The ZIP is unsigned. The implementation uses [nlohmann/json](https://github.com/nlohmann/json) and includes its license in the release package. Git for Windows is installed separately.

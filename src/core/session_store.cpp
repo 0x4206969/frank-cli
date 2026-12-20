@@ -3,7 +3,7 @@
 #include "core/agent.hpp"
 
 #include <windows.h>
-#include <bcrypt.h>
+#include "win32/files.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -41,21 +41,6 @@ public:
         CloseHandle(handle_);
     }
 };
-
-std::string digest(std::string_view bytes) {
-    unsigned char hash[32];
-    if (bytes.size() > std::numeric_limits<ULONG>::max() ||
-        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),
-                   static_cast<ULONG>(bytes.size()), hash, sizeof(hash)) < 0)
-        throw std::runtime_error("Cannot compute transcript digest");
-    constexpr char digits[] = "0123456789abcdef";
-    std::string hex;
-    for (auto v : hash) {
-        hex += digits[v >> 4];
-        hex += digits[v & 15];
-    }
-    return hex;
-}
 
 bool valid_items(const Json& items) {
     return items.is_array() && std::all_of(items.begin(), items.end(), [](const Json& j) { return j.is_object(); });
@@ -272,9 +257,17 @@ public:
     void checkpoint() override {
         reconcile();
         if (!dirty_ && saved_meta_ == meta_) return;
-        auto raw = document();
-        meta_["generation"] = meta_.value("generation", uint64_t{}) + 1;
+        meta_["generation"] = (dirty_ ? meta_ : saved_meta_).value("generation", uint64_t{}) + 1;
         meta_["edit_pending"] = rollback_.has_value();
+        if (!dirty_) {
+            // Reconcile above found the exact published bytes. With no item or rollback
+            // changes, meta.json is the entire transaction: no multi-file redo needed.
+            meta_["transcript_sha256"] = observed_;
+            atomic_write(state_ / "meta.json", meta_.dump(2));
+            saved_meta_ = meta_;
+            return;
+        }
+        auto raw = document();
         meta_["transcript_sha256"] = digest(raw);
         Json record{{"phase", "publish"}, {"meta", meta_}, {"snapshot", snapshot()}, {"source", observed_}};
         atomic_write(pending_, record.dump());

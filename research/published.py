@@ -1,4 +1,4 @@
-"""Cross-check arXiv 2612.02442v1's rounded aggregate tables. Not a rerun."""
+"""Cross-check arXiv 2612.02442 v1/v2's rounded aggregate tables. Not a rerun."""
 from collections import defaultdict
 from html import unescape
 import json
@@ -21,23 +21,32 @@ def tables(file):
 
 def check(file):
     data=list(tables(file))
-    if len(data)!=15 or any(len(data[i])!=54 for i in [1,4]): raise ValueError('unexpected v1 table layout')
+    version = re.search(r'arXiv:2612\.02442v([12])\b',Path(file).read_text(encoding='utf8'))
+    if not version: raise ValueError('expected FreeHand v1 or v2 arXiv HTML')
+    rev = version[1]
+    count, detail_idx = {'1':(15,4),'2':(17,5)}[rev]
+    if (len(data)!=count or any(len(data[i])!=54 for i in [1,detail_idx]) or
+            data[1][0][:3]!=['Benchmark','Model','Harness'] or data[detail_idx][0][-1]!='Per-round official scores'):
+        raise ValueError(f'unexpected v{rev} table layout')
     groups=defaultdict(dict); suite=model=None; rounds=0
-    for main,detail in zip(data[1][1:],data[4][1:]):
+    for main,detail in zip(data[1][1:],data[detail_idx][1:]):
         if main[0] and not main[0].startswith('('): suite=main[0]
         if main[1]: model=main[1]
         agent=main[2].split(' (')[0]
         metrics=list(map(float, main[3:]))
         scores=[float(v) for v in detail[-1].split(',')]
-        if agent!=detail[2] or abs(metrics[0]-mean(scores))>.11:
-            raise ValueError(f'Tables 2 and 5 disagree: {suite}/{model}/{agent}')
+        if (agent!=detail[2] or abs(metrics[0]-mean(scores))>.11 or
+                abs(metrics[1]-float(detail[4].split()[0]))>.011):
+            raise ValueError(f'Tables 2 and {detail_idx+1} disagree: {suite}/{model}/{agent}')
         rounds+=len(scores)
+        if agent in groups[suite,model]: raise ValueError('duplicate harness in table')
         groups[suite,model][agent]=metrics
     pairs=[]
     for (suite,model),cell in groups.items():
         first,=[name for name in ('Codex','Claude Code','Gemini CLI') if name in cell]
         pairs.append((cell['Freehand'],cell[first]))
-    return dict(source='arXiv:2612.02442v1, rounded Tables 2 and 5, not new trials',
+    if len(pairs)!=11 or rounds!=175: raise ValueError('unexpected study grid')
+    return dict(source=f'arXiv:2612.02442v{rev}, rounded Tables 2 and {detail_idx+1}, not new trials',
                 rounds=rounds, comparisons=sum(len(c)-1 for c in groups.values()), settings=len(pairs),
                 score_gain_pp=mean(f[0]-b[0] for f,b in pairs),
                 cost_reduction_pct=100*(1-mean(f[1] for f,b in pairs)/mean(b[1] for f,b in pairs)))

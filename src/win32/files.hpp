@@ -2,6 +2,7 @@
 #include "fh.hpp"
 
 namespace fh {
+std::string digest(std::string_view bytes);
 std::string unique_id();
 int64_t unix_ms();
 void private_home(const fs::path& home);

@@ -6,6 +6,9 @@ constexpr std::string_view default_api = "https://api.openai.com/v1";
 
 struct Args {
     std::string action = "run", task, resume, login_method;
+    std::string query, handoff;
+    bool no_project_context = false, direct_bash = false;
+    bool no_snapshots = false, baseline = false, benchmark_check = false;
     bool cont = false, json = false, allow_exec = false, interactive = false;
     bool persistent = false, fresh = false;
     fs::path home, bash;

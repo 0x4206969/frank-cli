@@ -10,10 +10,10 @@ constexpr size_t keep_outputs = 8, minimum_bytes = 2048;
 constexpr auto summary_prefix = "[Compacted history — reference only, not a new task]\n";
 constexpr auto archived = "[Archived tool output";
 
-std::string value(const Json& item, const char* key) {
+std::string_view value(const Json& item, const char* key) {
     auto it = item.find(key);
     if (it == item.end() || !it->is_string()) return {};
-    return it->get<std::string>();
+    return it->get_ref<const std::string&>();
 }
 
 std::string category(const Json& item) {
@@ -22,13 +22,15 @@ std::string category(const Json& item) {
     if (type == "function_call") return "tool calls";
     if (type == "reasoning") return "reasoning";
     auto role = value(item, "role");
-    if (role == "user" || role == "assistant" || role == "developer") return role;
+    if (role == "user" || role == "assistant" || role == "developer") return std::string(role);
     return "other";
 }
 
 bool eligible(const Json& item, size_t newer) {
-    if (newer < keep_outputs || !item.contains("output") || !item.at("output").is_string()) return false;
-    const auto& text = item.at("output").get_ref<const std::string&>();
+    if (newer < keep_outputs) return false;
+    auto output = item.find("output");
+    if (output == item.end() || !output->is_string()) return false;
+    const auto& text = output->get_ref<const std::string&>();
     return text.size() >= minimum_bytes && !text.starts_with(archived);
 }
 
@@ -36,8 +38,12 @@ std::string abbreviated(const std::string& text, size_t index) {
     size_t left = 320, right = text.size()-320;
     while ((text[left] & 0xc0) == 0x80) --left;
     while ((text[right] & 0xc0) == 0x80) ++right;
-    return std::string(archived) + "; original item " + std::to_string(index) +
-        " in pre-trim snapshot]\n" + text.substr(0, left) + "\n…\n" + text.substr(right);
+    // Append slices directly; avoid allocating two substrings and growing the header repeatedly.
+    std::string result;
+    result.reserve(left + (text.size() - right) + 96);
+    result.append(archived).append("; original item ").append(std::to_string(index));
+    result.append(" in pre-trim snapshot]\n").append(text, 0, left).append("\n…\n").append(text, right);
+    return result;
 }
 
 bool valid_id(std::string_view id) {
@@ -108,7 +114,7 @@ std::string summary_text(const Json& response) {
 } // namespace
 
 bool paired_calls(const Json& items) {
-    std::unordered_set<std::string> pending;
+    std::unordered_set<std::string_view> pending;
     for (const auto& item : items) {
         auto type = value(item, "type");
         if (type != "function_call" && type != "function_call_output") continue;
@@ -123,12 +129,17 @@ bool paired_calls(const Json& items) {
 
 Json context_stats(const Json& items, const Json& meta) {
     size_t total = 0, outputs = 0, trims = 0, savings = 0;
+    size_t unchanged = items.size(), affected_bytes = 0;
     Json groups = Json::object(), candidates = Json::array();
     for (size_t i = items.size(); i-- > 0;) {
         auto key = category(items[i]);
         auto bytes = items[i].dump().size();
         if (key == "tool outputs" && eligible(items[i], outputs++)) {
             const auto& text = items[i].at("output").get_ref<const std::string&>();
+            // A prefix cache can't generally reuse the unchanged tail after
+            // a rewrite. Count only complete original items, not wire tokens.
+            unchanged = i;
+            affected_bytes = total + bytes;
             savings += text.size() - abbreviated(text, i).size();
             candidates.push_back({{"index", i}, {"text_bytes", text.size()}});
             ++trims;
@@ -142,18 +153,27 @@ Json context_stats(const Json& items, const Json& meta) {
     return {{"items", items.size()}, {"item_bytes", total}, {"categories", groups},
         {"last_input_tokens", meta.value("last_context_tokens", 0LL)}, {"edits", meta.value("context_edits", 0LL)},
         {"pending", meta.value("edit_pending", false)}, {"paired", paired_calls(items)},
+        {"trim_prefix_items", unchanged}, {"trim_prefix_bytes", total - affected_bytes},
         {"candidates", candidates}, {"trim_candidates", trims}, {"trim_text_bytes", savings}, {"compact_prefix_items", boundary(items)}};
 }
 
 TrimPlan trim_outputs(const Json& items) {
-    TrimPlan plan{items};
+    // Copy only retained fields. Avoid duplicating megabytes of output just to free it again.
+    TrimPlan plan{Json::array()};
+    auto& result = plan.items.get_ref<Json::array_t&>();
+    result.resize(items.size());
     size_t newer = 0;
     for (size_t i = items.size(); i-- > 0;) {
-        if (value(items[i], "type") != "function_call_output" || !eligible(items[i], newer++)) continue;
-        const auto& text = items[i].at("output").get_ref<const std::string&>();
+        const auto& item = items[i];
+        if (value(item,"type") != "function_call_output" || !eligible(item,newer++)) {
+            result[i] = item;
+            continue;
+        }
+        const auto& text = item.at("output").get_ref<const std::string&>();
         auto shorter = abbreviated(text, i);
         plan.bytes_saved += text.size() - shorter.size();
-        plan.items[i]["output"] = std::move(shorter);
+        for (const auto& [key,field] : item.items()) if (key != "output") result[i][key] = field;
+        result[i]["output"] = std::move(shorter);
         ++plan.trimmed;
     }
     return plan;

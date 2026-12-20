@@ -1,6 +1,6 @@
 {
   "name": "fhwin",
-  "version-string": "0.4.0",
+  "version-string": "0.6.1",
   "builtin-baseline": "9818f30a97c7d9a6e00fc86708cd065773d16ec8",
   "dependencies": [ "nlohmann-json" ],
   "features": {

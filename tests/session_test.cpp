@@ -192,3 +192,50 @@ TEST_CASE_METHOD(TempSession, "Broken tool pairs cannot replace the last usable 
     CHECK_FALSE(s->meta()["edit_pending"].get<bool>());
     CHECK(events.at(0)["action"] == "invalid");
 }
+
+TEST_CASE_METHOD(TempSession, "Metadata-only commits retain both sides of a pending edit", "[session]") {
+    auto s = open();
+    s->append(old);
+    s->checkpoint();
+    atomic_write(transcript, Json::array({task}).dump());
+    s->checkpoint();
+    auto generation = s->meta().at("generation").get<uint64_t>();
+    const auto good = state / "transcript.last_good.json";
+    auto original = read_file(good);
+    // Deny replacement: a metadata-only checkpoint must not touch the rollback file.
+    auto handle = CreateFileW(good.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(handle != INVALID_HANDLE_VALUE);
+    std::unique_ptr<void, decltype(&CloseHandle)> lock(handle, CloseHandle);
+    s->meta()["marker"] = 42;
+    s->checkpoint();
+    s->checkpoint();
+    lock.reset();
+    CHECK(read_file(good) == original);
+    CHECK_FALSE(fs::exists(state / "pending.json"));
+    s.reset();
+    s = open();
+    CHECK(s->meta()["marker"] == 42);
+    CHECK(s->meta()["generation"] == generation + 1);
+    CHECK(s->items().front() == task);
+    REQUIRE(s->revert());
+    CHECK(s->items().front() == old);
+}
+
+TEST_CASE_METHOD(TempSession, "Failed metadata-only commits leave the last durable checkpoint intact", "[session]") {
+    auto s = open();
+    s->append(task);
+    s->meta()["marker"] = 1;
+    s->checkpoint();
+    const auto file = state / "meta.json";
+    auto handle = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(handle != INVALID_HANDLE_VALUE);
+    std::unique_ptr<void, decltype(&CloseHandle)> lock(handle, CloseHandle);
+    s->meta()["marker"] = 2;
+    REQUIRE_THROWS(s->checkpoint());
+    lock.reset();
+    s.reset();
+    s = open();
+    CHECK(s->meta()["marker"] == 1);
+    CHECK(s->items().front() == task);
+    CHECK_FALSE(fs::exists(state / "pending.json"));
+}

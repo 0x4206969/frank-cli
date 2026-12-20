@@ -42,3 +42,12 @@ transcript*.json
 /.freehand/
 /log/
 /.venv/
+
+# Recovery exclusions, local measurements and private content stores
+.fhwinignore
+/benchmark-v*.json
+/workspaces/
+
+# Local project notes (if a private home is misplaced in this checkout)
+/memory-*.json
+/memory-*.json.lock

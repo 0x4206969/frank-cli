@@ -26,6 +26,9 @@ std::string format_context(const Json& stats) {
     if (!stats.at("paired").get<bool>()) text += "Warning: unmatched tool call or result. Inspect the transcript.\n";
     text += std::format("Local trim: {} older outputs, {} text bytes reclaimable.\n",
         stats.at("trim_candidates").get<size_t>(), stats.at("trim_text_bytes").get<size_t>());
+    if (stats.at("trim_candidates").get<size_t>())
+        text += std::format("  Unchanged prefix: {} complete items ({} B). Later cache reuse may be lost.\n",
+            stats.at("trim_prefix_items").get<size_t>(), stats.at("trim_prefix_bytes").get<size_t>());
     return text;
 }
 

@@ -1,5 +1,13 @@
 name: Windows CLI
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Create an unpublished draft release for this version (main only)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -8,14 +16,94 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan full Git history for secrets
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP/gitleaks.zip"
+          Invoke-WebRequest 'https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_windows_x64.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e') { throw 'Scanner checksum mismatch' }
+          Expand-Archive $zip "$env:RUNNER_TEMP/scanner"
+          & "$env:RUNNER_TEMP/scanner/gitleaks.exe" git --log-opts='--all' --redact --no-banner .
+          if ($LASTEXITCODE) { throw 'Git secret scan failed' }
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Build, test and package
         shell: pwsh
         run: ./build.ps1 -Package
+      - name: Verify package and measure native benchmarks
+        shell: pwsh
+        run: |
+          $zip = Get-Item out/windows/fhwin-*-windows-x64.zip
+          if ($zip.Count -ne 1) { throw 'Expected one release ZIP' }
+          $stage = "$env:RUNNER_TEMP/package"
+          Expand-Archive $zip $stage
+          & "$env:RUNNER_TEMP/scanner/gitleaks.exe" dir --redact --no-banner $stage
+          if ($LASTEXITCODE) { throw 'Package secret scan failed' }
+          $exe = Get-ChildItem $stage -Recurse -Filter fhwin.exe
+          $env:FHWIN_HOME = "$env:RUNNER_TEMP/fhwin-benchmark"
+          $version = (& $exe.FullName --version).Split(' ')[1]
+          if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$' -or $zip.Name -ne "fhwin-$version-windows-x64.zip") { throw 'Version mismatch' }
+          & $exe.FullName benchmark --json > out/windows/benchmark.json
+          if ($LASTEXITCODE) { throw 'Benchmark failed' }
+          "$((Get-FileHash $zip).Hash.ToLower())  $($zip.Name)`n" | Set-Content "$($zip.FullName).sha256" -NoNewline -Encoding ascii
+      - name: Fetch PR base for a same-runner performance comparison
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: out/base
+          persist-credentials: false
+      - name: Detect native performance regressions against the PR base
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          if (!(Test-Path out/base/src/cli/performance.cpp)) {
+            Write-Host 'Base predates the native benchmark suite; current measurements only.'
+            exit 0
+          }
+          ./out/base/build.ps1 -SkipTests
+          $env:FHWIN_HOME = "$env:RUNNER_TEMP/fhwin-comparison"
+          ./out/base/out/windows/fhwin.exe benchmark --baseline
+          if ($LASTEXITCODE) { throw 'Baseline failed' }
+          ./out/windows/fhwin.exe benchmark --check --json > out/windows/benchmark-comparison.json
+          if ($LASTEXITCODE -eq 3) {
+            $report = Get-Content out/windows/benchmark-comparison.json -Raw | ConvertFrom-Json
+            foreach ($case in $report.regressions) {
+              Write-Host "::warning::Possible regression in $($case.case): $($case.baseline_us) to $($case.current_us) us. Repeat on a quiet machine."
+            }
+            exit 0
+          }
+          if ($LASTEXITCODE) { throw 'Benchmark comparison failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: fhwin-windows-x64
-          path: out/windows/fhwin-*-windows-x64.zip
+          path: |
+            out/windows/fhwin-*-windows-x64.zip
+            out/windows/fhwin-*-windows-x64.zip.sha256
+            out/windows/benchmark*.json
           if-no-files-found: error
+  draft:
+    if: github.event_name == 'workflow_dispatch' && inputs.draft && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fhwin-windows-x64
+      - name: Stage for human review (never publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum --check fhwin-*.zip.sha256
+          zip=(fhwin-*-windows-x64.zip)
+          [[ ${#zip[@]} == 1 && ${zip[0]} =~ ^fhwin-([0-9]+\.[0-9]+\.[0-9]+)-windows-x64\.zip$ ]]
+          tag="v${BASH_REMATCH[1]}"
+          gh release create "$tag" "${zip[0]}" "${zip[0]}.sha256" --repo "$GITHUB_REPOSITORY" \
+            --draft --target "$GITHUB_SHA" --title "fhwin $tag" --generate-notes

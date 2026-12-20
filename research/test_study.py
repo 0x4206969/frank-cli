@@ -24,6 +24,13 @@ class Protocol(unittest.TestCase):
         self.assertEqual(sum(r['tasks'] for r in rows if r['group']=='lockstep'),440)
         self.assertEqual(len([r for r in rows if r['group']=='main' and r['agent']!='freehand']),42)
 
+    def test_paper_prices(self):
+        usage=dict(cost_known=True,input_tokens=1000000,cache_write_tokens=1000000,output_tokens=0)
+        self.assertEqual(bill(ASTRA,usage),10)
+        self.assertEqual(bill(ASTRA,usage,'v2'),12.5)
+        self.assertEqual(bill(OPUS,usage,'v2'),bill(OPUS,usage))
+        self.assertIsNone(bill(ASTRA,{},'v2'))
+
     def test_api_union(self):
         def step(start,end,status=None):
             return dict(action='provider' if status is None else 'backoff',start_us=start,duration_us=end-start,http_status=status)
@@ -82,6 +89,12 @@ class Inference(unittest.TestCase):
         with self.assertRaises(ValueError): analyze(rows[:-1],boot=10,perm=10)
         with self.assertRaises(ValueError): analyze(rows+rows)
         with self.assertRaises(ValueError): analyze(rows,strict=True)
+
+    def test_mixed_price_cards(self):
+        from analyze import analyze
+        rows=list(self.trials())
+        rows[-1]['pricing']='v2'
+        with self.assertRaisesRegex(ValueError,'mixed cost pricing'): analyze(rows)
 
     def test_full_design(self):
         from analyze import analyze

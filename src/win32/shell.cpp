@@ -47,11 +47,22 @@ bool git_bash(const fs::path& path) {
            fs::is_regular_file(path.parent_path().parent_path() / "usr/bin/bash.exe", error);
 }
 
+// Experimental fast path for standard x64 Git for Windows. The wrapper also
+// supports other layouts and MSYS overrides; don't silently approximate those.
+fs::path direct_root(const fs::path& wrapper) {
+    auto root = fs::canonical(wrapper).parent_path().parent_path();
+    if (!git_bash(wrapper) || !fs::is_regular_file(root / "mingw64/bin/git.exe") ||
+        !fs::is_regular_file(root / "usr/bin/bash.exe") || fs::exists(root / "etc/git-bash.config"))
+        throw std::invalid_argument("--direct-bash requires standard x64 Git without etc/git-bash.config; omit the flag.");
+    return root;
+}
+
 // Keep the child independent of shell startup overrides and provider credentials.
-std::wstring environment(const fs::path& session, const fs::path& script, const std::wstring& key_env) {
+std::wstring environment(const fs::path& session, const fs::path& script, const std::wstring& key_env,
+                         const fs::path& root) {
     auto less = [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; };
     std::map<std::wstring, std::wstring, decltype(less)> vars;
-    for (auto name : {L"APPDATA", L"COMSPEC", L"HOMEDRIVE", L"HOMEPATH", L"INCLUDE", L"LIB", L"LIBPATH",
+    for (auto name : {L"APPDATA", L"FHWIN_WORKER", L"COMSPEC", L"HOMEDRIVE", L"HOMEPATH", L"INCLUDE", L"LIB", L"LIBPATH",
                       L"LOCALAPPDATA", L"NUMBER_OF_PROCESSORS", L"OS", L"PATH", L"PATHEXT", L"PROCESSOR_ARCHITECTURE",
                       L"ProgramData", L"ProgramFiles", L"ProgramFiles(x86)", L"ProgramW6432", L"SystemDrive",
                       L"SystemRoot", L"TEMP", L"TMP", L"USERNAME", L"USERPROFILE", L"VCToolsInstallDir",
@@ -59,6 +70,28 @@ std::wstring environment(const fs::path& session, const fs::path& script, const 
         if (_wcsicmp(name, key_env.c_str()) != 0) {
             if (auto v = variable(name); !v.empty()) vars.emplace(name, std::move(v));
         }
+    }
+    if (!root.empty()) {
+        // Recreate git-wrapper's full-path setup using only the filtered block.
+        // Never import the host's HOME, MSYS options, startup hooks or secrets.
+        auto get = [&](const wchar_t* name) {
+            auto it = vars.find(name);
+            return it == vars.end() ? std::wstring{} : it->second;
+        };
+        auto home = get(L"HOMEDRIVE") + get(L"HOMEPATH");
+        wchar_t system[MAX_PATH]{};
+        auto length = GetSystemDirectoryW(system, MAX_PATH);
+        std::error_code ec;
+        if (!length || length >= MAX_PATH || !fs::path(home).is_absolute() ||
+            _wcsicmp(home.c_str(), system) == 0 || !fs::is_directory(home, ec)) home = get(L"USERPROFILE");
+        if (!fs::path(home).is_absolute() || home.size() + 7 >= 4096)
+            throw std::runtime_error("Unsupported HOME for --direct-bash; omit the flag.");
+        vars[L"HOME"] = home;
+        vars[L"MSYSTEM"] = L"MINGW64";
+        vars[L"PLINK_PROTOCOL"] = L"ssh";
+        vars[L"EXEPATH"] = (root / L"bin").native();
+        vars[L"PATH"] = (root / L"mingw64\\bin").native() + L";" + (root / L"usr\\bin").native() +
+                        L";" + (fs::path(home) / L"bin").native() + L";" + get(L"PATH");
     }
     vars[L"FREEHAND_SCRIPT"] = script.generic_wstring();
     vars[L"FREEHAND_SESSION"] = session.generic_wstring();
@@ -208,13 +241,15 @@ std::string preview(HANDLE file, const fs::path& path) {
 }
 
 class BashShell final : public IShell {
-    fs::path bash_, cwd_, session_;
+    fs::path root_, bash_, cwd_, session_;
     std::wstring key_env_;
     std::vector<Handle> background_;
 
 public:
-    BashShell(fs::path bash, fs::path cwd, fs::path session, const std::string& key_env)
-        : bash_(std::move(bash)), cwd_(std::move(cwd)), session_(std::move(session)), key_env_(widen(key_env)) {}
+    BashShell(fs::path bash, fs::path cwd, fs::path session, const std::string& key_env, bool direct)
+        : root_(direct ? direct_root(bash) : fs::path{}),
+          bash_(direct ? root_ / L"usr\\bin\\bash.exe" : std::move(bash)),
+          cwd_(std::move(cwd)), session_(std::move(session)), key_env_(widen(key_env)) {}
 
     std::string run(const std::string& command, int timeout_s, const fs::path& output,
                     std::stop_token stop, const Sink& emit, ShellStats* stats) override {
@@ -236,7 +271,7 @@ public:
         auto job = new_job();
         auto cancel = handle(CreateEventW(nullptr, TRUE, FALSE, nullptr), "Creating a Bash cancellation event");
         std::stop_callback callback(stop, [&] { SetEvent(cancel.get()); });
-        auto env = environment(session_, script, key_env_);
+        auto env = environment(session_, script, key_env_, root_);
         if (stop.stop_requested()) throw Cancelled{};
         const auto start = Clock::now();
         auto process = launch(bash_, cwd_, std::move(env), job.get(), out.get());
@@ -309,7 +344,7 @@ fs::path find_bash(const fs::path& explicit_path) {
 }
 
 std::unique_ptr<IShell> make_shell(const fs::path& bash, const fs::path& cwd,
-                                  const fs::path& session, const std::string& key_env) {
-    return std::make_unique<BashShell>(bash, cwd, session, key_env);
+                                  const fs::path& session, const std::string& key_env, bool direct) {
+    return std::make_unique<BashShell>(bash, cwd, session, key_env, direct);
 }
 } // namespace fh

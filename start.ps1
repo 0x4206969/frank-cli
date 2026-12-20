@@ -6,7 +6,7 @@ param(
     [switch]$Rebuild
 )
 $ErrorActionPreference = 'Stop'
-$exe = Join-Path $PSScriptRoot 'out\paper\fhwin.exe'
+$updater = Join-Path $PSScriptRoot 'update.ps1'
 if ($Resume) {
     $data = if ($env:FHWIN_HOME) { $env:FHWIN_HOME } else { Join-Path $env:LOCALAPPDATA 'FreeHandCpp' }
     $lock = Join-Path $data "locks\$Resume.lock"
@@ -29,9 +29,12 @@ if ($Resume) {
         } finally { $file.Dispose() }
     }
 }
-if ($Rebuild -or !(Test-Path -LiteralPath $exe)) {
-    & (Join-Path $PSScriptRoot 'build.ps1') -Preset paper
+$exe = & $updater Resolve
+if ($Rebuild -or !$exe) {
+    & $updater Build
+    $exe = & $updater Resolve
 }
 $options = @('--persistent')
 if ($Resume) { $options += @('--resume', $Resume) }
 & $exe @options
+exit $LASTEXITCODE
