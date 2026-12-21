@@ -85,6 +85,8 @@ if(BUILD_TESTING)
   set_tests_properties(local_updates PROPERTIES TIMEOUT 90)
   add_test(NAME parallel_workers COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/workers.mjs" "$<TARGET_FILE:fhwin>")
   set_tests_properties(parallel_workers PROPERTIES TIMEOUT 65)
+  # Let Windows PowerShell discover its own modules, not the parent pwsh modules.
+  set_tests_properties(local_updates parallel_workers PROPERTIES ENVIRONMENT_MODIFICATION "PSModulePath=unset:")
   add_test(NAME paper_protocol COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/paper.mjs" "$<TARGET_FILE:fhwin>")
   set_tests_properties(paper_protocol PROPERTIES TIMEOUT 90)
   add_executable(fh_runtime_probe tests/runtime_probe.cpp)
@@ -108,10 +110,13 @@ if(BUILD_TESTING)
   add_test(NAME coding_task_replay COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/compare-runtime.mjs"
       --tasks "$<TARGET_FILE:fhwin>")
   set_tests_properties(coding_task_controls coding_task_replay PROPERTIES TIMEOUT 120)
-  set_tests_properties(cli_end_to_end PROPERTIES TIMEOUT 120)
+  # A nested build must not inherit the invoking agent's project scope.
+  set_tests_properties(cli_end_to_end PROPERTIES TIMEOUT 120
+      ENVIRONMENT_MODIFICATION "FHWIN_HISTORY_PROJECT=unset:;FHWIN_HISTORY_EXE=unset:;FREEHAND_SESSION=unset:")
 endif()
 
 install(TARGETS fhwin RUNTIME DESTINATION .)
+install(FILES docs/guide.md DESTINATION docs)
 install(FILES src/prompts/Microsoft-FreeHand-LICENSE.txt src/prompts/pi-mono-LICENSE.txt README.md parallel.ps1 install.ps1 DESTINATION .)
 # The offline coding planner and standalone grader share the same task catalog.
 install(FILES tests/coding-tasks.mjs tests/compare-runtime.md DESTINATION tests)

@@ -85,6 +85,20 @@ fs::path checked_path(const std::string& name, const Names& ignored) {
     return rel;
 }
 
+// TEMP can contain an 8.3 alias. Compare its expanded spelling (which does not
+// follow junctions) to the resolved path, but keep the short name for file I/O.
+bool matches_directory_name(const fs::path& path) {
+    const auto resolved = fs::canonical(path);
+    if (resolved == path) return true;
+    auto size = GetLongPathNameW(path.c_str(), nullptr, 0);
+    if (!size) return false;
+    std::wstring expanded(size, L'\0');
+    auto n = GetLongPathNameW(path.c_str(), expanded.data(), size);
+    if (!n || n >= size) return false;
+    expanded.resize(n);
+    return fs::path(expanded) == resolved;
+}
+
 DWORD attributes(const fs::path& p) {
     auto attr = GetFileAttributesW(p.c_str());
     if (attr == INVALID_FILE_ATTRIBUTES) {
@@ -152,7 +166,7 @@ Workspace::Workspace(const fs::path& home, const fs::path& cwd, std::string sess
         // index.json is atomically published and its objects are immutable.
         for (auto path : {dir_.parent_path(), dir_, dir_ / "objects"}) {
             if (!fs::exists(path)) return;
-            if (attributes(path) & FILE_ATTRIBUTE_REPARSE_POINT || fs::canonical(path) != path)
+            if (attributes(path) & FILE_ATTRIBUTE_REPARSE_POINT || !matches_directory_name(path))
                 throw std::runtime_error("Unsafe history storage.");
         }
     }
@@ -190,7 +204,7 @@ Workspace::Tree Workspace::scan() const {
     // project bytes or writing any more objects.
     for (auto path : {root_, dir_.parent_path(), dir_, dir_ / "objects"}) {
         auto a = attributes(path);
-        if (!(a & FILE_ATTRIBUTE_DIRECTORY) || (a & FILE_ATTRIBUTE_REPARSE_POINT) || fs::canonical(path) != path)
+        if (!(a & FILE_ATTRIBUTE_DIRECTORY) || (a & FILE_ATTRIBUTE_REPARSE_POINT) || !matches_directory_name(path))
             throw std::runtime_error("Unsafe workspace directory: " + utf8(path));
     }
     auto ignored = exclusions(root_);

@@ -23,8 +23,17 @@ struct Workspace {
         exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
         fs::copy_file(fs::path(exe).parent_path() / "shell_helper.exe", work / "helper.exe");
     }
-    void start(bool direct) {
-        shell = make_shell(find_bash({}), work, session, "FH_TEST_SECRET", direct);
+    bool start(bool direct) {
+        const auto wrapper = find_bash({});
+        const auto git = fs::canonical(wrapper).parent_path().parent_path();
+        // The wrapper is always supported. On configured or non-mingw64 installs
+        // the direct mode must refuse to bypass it, not approximate its settings.
+        if (direct && (fs::exists(git / "etc/git-bash.config") || !fs::is_regular_file(git / "mingw64/bin/git.exe"))) {
+            REQUIRE_THROWS_AS(make_shell(wrapper, work, session, "FH_TEST_SECRET", true), std::invalid_argument);
+            return false;
+        }
+        shell = make_shell(wrapper, work, session, "FH_TEST_SECRET", direct);
+        return true;
     }
     ~Workspace() {
         shell.reset();
@@ -61,7 +70,7 @@ TEST_CASE("Git Bash discovery ignores bare executable names", "[shell]") {
 }
 
 TEST_CASE_METHOD(Workspace, "Bash supports long UTF-8 scripts, private environment and combined output", "[shell]") {
-    start(GENERATE(false, true));
+    if (!start(GENERATE(false, true))) return;
     std::string command = "#" + std::string(74'000, 'x') + "\r\n";
     command += R"(test -f "$FREEHAND_SESSION/transcript.json" || exit 3
 test -z "$FH_TEST_SECRET" || exit 4
@@ -84,12 +93,12 @@ exit 23
 }
 
 TEST_CASE_METHOD(Workspace, "A supervised command can use nested Windows jobs", "[shell]") {
-    start(GENERATE(false, true));
+    if (!start(GENERATE(false, true))) return;
     CHECK(shell->run("./helper.exe nested", 10, log, {}, {}).starts_with("[exit 0,"));
 }
 
 TEST_CASE_METHOD(Workspace, "Bash progress can span UTF-8 character boundaries", "[shell]") {
-    start(GENERATE(false, true));
+    if (!start(GENERATE(false, true))) return;
     std::string live;
     auto command = R"(printf '\342'; sleep .3; printf '\202\254')";
     auto result = shell->run(command, 10, log, {}, [&](const Json& event) {
@@ -100,7 +109,7 @@ TEST_CASE_METHOD(Workspace, "Bash progress can span UTF-8 character boundaries",
 }
 
 TEST_CASE_METHOD(Workspace, "Bash retains background jobs across commands until shutdown", "[shell]") {
-    start(GENERATE(false, true));
+    if (!start(GENERATE(false, true))) return;
     auto result = shell->run("nohup ./helper.exe worker >worker.log 2>&1 &", 10, log, {}, {});
     REQUIRE(result.starts_with("[exit 0,"));
     auto child = pid();
@@ -112,14 +121,14 @@ TEST_CASE_METHOD(Workspace, "Bash retains background jobs across commands until 
 }
 
 TEST_CASE_METHOD(Workspace, "Bash timeout terminates native descendants", "[shell]") {
-    start(GENERATE(false, true));
+    if (!start(GENERATE(false, true))) return;
     auto result = shell->run("./helper.exe worker & sleep 25 & wait", 3, log, {}, {});
     REQUIRE(result.find("[killed after 3s timeout]") != std::string::npos);
     CHECK_FALSE(running(pid(), 5000));
 }
 
 TEST_CASE_METHOD(Workspace, "Cancellation terminates Bash and prevents later launches", "[shell]") {
-    start(GENERATE(false, true));
+    if (!start(GENERATE(false, true))) return;
     std::stop_source stop;
     auto command = "./helper.exe worker & while ! test -s worker.pid; do sleep .05; done; echo ready; wait";
     auto cancel = [&](const Json& event) {
@@ -133,7 +142,7 @@ TEST_CASE_METHOD(Workspace, "Cancellation terminates Bash and prevents later lau
 }
 
 TEST_CASE_METHOD(Workspace, "Bash limits previews while retaining original bytes", "[shell]") {
-    start(GENERATE(false, true));
+    if (!start(GENERATE(false, true))) return;
     auto command = R"(printf 'head\377Ω'; head -c 4100000 /dev/zero | tr '\0' a; printf 'Ωtail')";
     auto result = shell->run(command, 15, log, {}, {});
     CHECK(result.starts_with("head�Ω"));
@@ -153,7 +162,7 @@ if read line; then exit 8; fi
 )";
     std::string control;
     for (bool direct : {false,true}) {
-        start(direct);
+        if (!start(direct)) return;
         auto first = log.parent_path() / unique_id();
         REQUIRE(shell->run("export FH_LEAK=1; prior() { :; }; cd ..; umask 077", 10, first, {}, {}).starts_with("[exit 0,"));
         auto next = log.parent_path() / unique_id();

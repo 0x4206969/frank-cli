@@ -21,6 +21,19 @@ struct Project {
 };
 bool yes(const Changes&) { return true; }
 
+TEST_CASE_METHOD(Project,"Workspace storage accepts short Windows paths for both snapshots and readers") {
+    std::wstring short_name(32768, L'\0');
+    auto n = GetShortPathNameW(home.c_str(),short_name.data(),static_cast<DWORD>(short_name.size()));
+    REQUIRE(n > 0);
+    REQUIRE(n < short_name.size());
+    short_name.resize(n); // Volumes without 8.3 aliases return the original path.
+    atomic_write(file,"saved");
+    auto saved = Workspace(short_name,cwd,"test").save();
+    CHECK(open().point(saved.id).tree == saved.tree);
+    Workspace reader(short_name,cwd,"test",true);
+    CHECK(reader.point(saved.id).tree == saved.tree);
+}
+
 TEST_CASE_METHOD(Project,"Workspace undo and redo survive restart and preserve binary, untracked and unrelated edits") {
     std::string bytes("\0\xff\0",3);
     atomic_write(file,"uncommitted");
