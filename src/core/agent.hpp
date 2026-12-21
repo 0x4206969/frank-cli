@@ -22,6 +22,7 @@ struct Options {
     bool interactive = false;
     bool chatgpt = false;
     std::string thinking = "default";
+    std::string verbosity = "normal";
     int64_t auto_trim_tokens = 0;
 };
 struct Result {

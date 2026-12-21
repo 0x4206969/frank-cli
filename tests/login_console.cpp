@@ -158,6 +158,8 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_line(input, L"/prompt") || !expect(L"{transcript_path}")) return 48;
             if (!type_line(input, L"/model fixture") || !expect(L"Model: fixture")) return 19;
             if (!type_line(input, L"/thi\t high") || !expect(L"Thinking: high")) return 20;
+            if (!type_line(input, L"/verbosity engineering") || !expect(L"Verbosity: engineering")) return 73;
+            if (!type_line(input, L"/verbosity invalid") || !expect(L"Use /verbosity")) return 74;
             if (!type_line(input, L"/persist on") || !expect(L"Project persistence: on")) return 21;
             if (!type_line(input, L"line one\nline two") || !expect(L"exit 1,") || !expect(L"STREAM_SUCCESS")) return 22;
             if (!expect(L"1 changed file") || !expect(L"+1") || !expect(L"preview.txt") || !expect(L"Done in")) return 58;
@@ -181,6 +183,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_line(input, L"third task") || !expect(L"THIRD_SUCCESS")) return 28;
             if (!type_line(input, L"/context compact") || !expect(L"Type yes:")) return 29;
             if (!type_line(input, L"yes") || !expect(L"Summary installed")) return 30;
+            if (!type_line(input, L"/verbosity normal") || !expect(L"Verbosity: normal")) return 75;
             if (!type_line(input, L"after summary") || !expect(L"AFTER_SUCCESS")) return 31;
             if (!type_line(input, L"/performance") || !expect(L"Session performance:")) return 39;
             if (!type_line(input, L"/history search followup") || !expect(L"[followup]")) return 40;

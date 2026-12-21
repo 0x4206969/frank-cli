@@ -1,4 +1,5 @@
 #include "core/context.hpp"
+#include "core/interactive.hpp"
 #include "core/workspace.hpp"
 #include "core/timeline.hpp"
 #include "core/agent.hpp"
@@ -21,7 +22,7 @@ bool replayable(const Json& item) {
     return content != item.end() && content->is_string() && !content->get_ref<const std::string&>().empty();
 }
 
-Json request_for(const Options& opts, const Json& history, const std::string& memory) {
+Json request_for(const Options& opts, const RequestPrompt& prompt, const Json& history, const std::string& memory) {
     Json props = {{"command", {{"type", "string"}}},
                   {"timeout_s", {{"type", "integer"}, {"minimum", 1}, {"maximum", 86400}}}};
     Json required = Json::array({"command"});
@@ -66,7 +67,7 @@ Json request_for(const Options& opts, const Json& history, const std::string& me
             break;
         }
     }
-    Json request = {{"model", opts.model}, {"instructions", opts.instructions}, {"input", std::move(input)},
+    Json request = {{"model", opts.model}, {"instructions", prompt.instructions}, {"input", std::move(input)},
             {"tools", std::move(tools)}, {"store", false}, {"stream", true},
             {"include", Json::array({"reasoning.encrypted_content"})}};
     if (opts.thinking != "default") request["reasoning"] = {{"effort", opts.thinking}};
@@ -231,6 +232,8 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
     store.reconcile();
     store.append(message("user", text));
     meta["status"] = "running";
+    const auto prompt = request_prompt(opts);
+    ProgressReminder progress(Clock::now());
     unsigned empty = 0;
     bool retried_edit = false;
     for (unsigned attempt = 0; attempt < opts.max_turns;) {
@@ -268,7 +271,13 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
         Parsed parsed;
         try {
             timeline.begin("prepare");
-            auto request = request_for(opts, store.items(), memory);
+            if (prompt.progress) {
+                if (auto note = progress.note(Clock::now()); !note.empty()) {
+                    store.append(message("developer", note));
+                    store.checkpoint();
+                }
+            }
+            auto request = request_for(opts, prompt, store.items(), memory);
             response = timeline.respond(provider, request, stop, emit);
             timeline.begin("decode");
             store.accepted();
@@ -301,6 +310,7 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
             continue;
         }
         empty = 0;
+        if (prompt.progress) progress.observe(parsed.reply, Clock::now());
         if (on_reply) {
             timeline.begin("render_tail");
             on_reply(parsed.reply);

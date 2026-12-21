@@ -1,10 +1,12 @@
 #include "cli/runtime.hpp"
+#include "core/interactive.hpp"
 #include "cli/context_view.hpp"
 #include "cli/workspace_view.hpp"
 #include "cli/performance.hpp"
 #include "cli/history.hpp"
 #include "cli/update.hpp"
 #include "cli/memory.hpp"
+#include <algorithm>
 #include <charconv>
 #include "cli/timings.hpp"
 #include "cli/console.hpp"
@@ -285,6 +287,7 @@ bool confirm_trust(const fs::path& home, const fs::path& cwd) {
 
 constexpr auto commands = R"(  /model [ID]           Choose a model; /model default clears the override
   /thinking [LEVEL]     default, none, minimal, low, medium, high, xhigh
+  /verbosity [LEVEL]    concise, normal (Microsoft default), detailed, engineering
   /persist on|off       Remember this project's session across launches
   /new                  Start fresh without deleting previous sessions
   /prompt [migrate]     Inspect instructions or explicitly adopt the base prompt
@@ -498,6 +501,8 @@ int run(Args& a, std::string& id) {
     prompt.outcome = "● Ready";
     std::string operation;
     Json prefs = a.interactive ? project_preferences(a, cwd) : Json::object();
+    const std::vector<std::string> verbosity_levels{"concise", "normal", "detailed", "engineering"};
+    auto verbosity = prefs.value("verbosity", "normal");
     theme = prefs.value("theme","default");
     if (ui && theme == "default") theme = "titanium";
     style.theme(theme);
@@ -738,14 +743,18 @@ int run(Args& a, std::string& id) {
                 if (a.task == "/new") { fresh(); continue; }
                 if (cmd == "/prompt" || cmd == "/runtime") {
                     Options preview;
-                    if (!store) preview = preview_runtime(a, cwd);
+                    if (!store) {
+                        preview = preview_runtime(a, cwd);
+                        preview.verbosity = verbosity;
+                    }
                     auto& options = store ? cfg.opts : preview;
                     if (cmd == "/runtime" && arg.empty()) {
                         write(describe_runtime(options, a, cwd, recall, prefs.value("auto_trim_tokens", 0LL)));
                     } else if (cmd == "/prompt" && arg.empty()) {
                         write(options.session.empty() ? "Base template (path and image label resolved on creation):\n"
                                                       : "Session system instructions:\n", true, Ink::heading);
-                        write(options.instructions + (options.instructions.ends_with('\n') ? "" : "\n"));
+                        const auto effective = request_prompt(options);
+                        write(effective.instructions + (effective.instructions.ends_with('\n') ? "" : "\n"));
                     } else if (cmd == "/prompt" && arg == "migrate") {
                         if (options.session.empty() || options.control_window)
                             throw std::invalid_argument("Select a non-control session first.");
@@ -1032,6 +1041,18 @@ int run(Args& a, std::string& id) {
                     write(std::string("Project persistence: ") + (persistent ? "on" : "off") + " (/persist on|off)\n", true);
                     continue;
                 }
+                if (cmd == "/verbosity") {
+                    if (arg.empty()) arg = choose(verbosity_levels, "Final answer detail: " + verbosity);
+                    if (arg.empty()) continue;
+                    if (std::find(verbosity_levels.begin(), verbosity_levels.end(), arg) == verbosity_levels.end())
+                        throw std::invalid_argument("Use /verbosity concise, normal, detailed or engineering.");
+                    prefs["verbosity"] = arg;
+                    save_preferences(a, cwd, prefs);
+                    verbosity = arg;
+                    if (store) cfg.opts.verbosity = arg;
+                    write("Verbosity: " + arg + " (standard interactive sessions)\n", true, Ink::accent);
+                    continue;
+                }
                 if (cmd == "/thinking") {
                     if (arg.empty()) arg = choose({"default", "none", "minimal", "low", "medium", "high", "xhigh"}, "Thinking effort");
                     if (arg.empty()) continue;
@@ -1082,6 +1103,7 @@ int run(Args& a, std::string& id) {
                 bool resume = a.cont || !a.resume.empty();
                 info = select_session(a, cwd);
                 cfg = settings(a, info.dir, resume);
+                cfg.opts.verbosity = verbosity;
                 cfg.opts.auto_trim_tokens = prefs.value("auto_trim_tokens", 0LL);
                 provider = cfg.opts.chatgpt ? plan_provider(a.home, cfg.profile)
                                             : make_provider(cfg.base, std::move(cfg.api_key), cfg.opts.api);

@@ -1,4 +1,5 @@
 #include "core/prompt.hpp"
+#include "core/interactive.hpp"
 #include "core/context.hpp"
 #include "core/agent.hpp"
 #include "win32/files.hpp"
@@ -383,4 +384,66 @@ TEST_CASE("Prompt substitution leaves placeholder-like directory names intact") 
     CHECK(prompt.find(path) != prompt.rfind(path));
     CHECK(prompt.find("an input_image part") != prompt.npos);
     CHECK_THROWS_AS(freehand_prompt(session, "unsupported"), std::invalid_argument);
+}
+
+TEST_CASE("Microsoft progress uses both thresholds, resets on speech, and caps a silent streak") {
+    using namespace std::chrono_literals;
+    auto t = Clock::time_point{};
+    ProgressReminder progress(t);
+    CHECK(progress.note(t + 60s).empty()); // No response yet.
+    progress.observe(" \t\n", t + 60s);
+    CHECK_FALSE(progress.note(t + 60s).empty());
+    progress.observe("", t + 61s);
+    CHECK(progress.note(t + 119s).empty());
+    CHECK_FALSE(progress.note(t + 120s).empty());
+    for (unsigned i = 0; i < 5; ++i) {
+        progress.observe("", t + 121s);
+        CHECK(progress.note(t + 121s).empty() == (i < 4));
+    }
+    for (unsigned i = 0; i < 10; ++i) progress.observe("", t + 122s);
+    CHECK(progress.note(t + 240s).empty());
+    progress.observe("Tests passed", t + 241s);
+    progress.observe("", t + 242s);
+    CHECK(progress.note(t + 300s).empty());
+    CHECK_FALSE(progress.note(t + 301s).empty());
+}
+
+TEST_CASE_METHOD(Harness, "A reminder rides the next interactive request without a new model call") {
+    opts.interactive = true;
+    for (auto id : {"one", "two", "three", "four", "five"}) provider.scripted.push_back(response({call(id)}));
+    provider.scripted.push_back(response({assistant("done")}));
+    REQUIRE(run().summary == "done");
+    REQUIRE(provider.seen.size() == 6);
+    CHECK(shell.executed.size() == 5);
+    CHECK(provider.seen.at(4).at("input").dump().find("hasn't heard") == std::string::npos);
+    const auto& note = provider.seen.at(5).at("input").back();
+    CHECK(note.at("role") == "developer");
+    CHECK(note.dump().find("hasn't heard") != std::string::npos);
+}
+
+TEST_CASE_METHOD(Harness, "Final report preferences apply only to standard interactive requests") {
+    opts.interactive = true;
+    const auto standard = request_prompt(opts);
+    CHECK(standard.progress);
+    CHECK(standard.instructions.starts_with(opts.instructions + "\nThis is an interactive session"));
+    CHECK(standard.instructions.find("## Progress updates") != std::string::npos);
+    for (auto level : {"concise", "detailed", "engineering"}) {
+        opts.verbosity = level;
+        auto instructions = request_prompt(opts).instructions;
+        CHECK(instructions.starts_with(standard.instructions));
+        CHECK(instructions.size() > standard.instructions.size());
+    }
+    auto unchanged = [&] {
+        auto prompt = request_prompt(opts);
+        CHECK_FALSE(prompt.progress);
+        CHECK(prompt.instructions == opts.instructions);
+    };
+    opts.interactive = false;
+    unchanged();
+    opts.interactive = true;
+    opts.paper = true;
+    unchanged();
+    opts.paper = false;
+    opts.instructions = "custom";
+    unchanged();
 }

@@ -1,5 +1,6 @@
 // Real CLI, real Git Bash, synthetic Responses service. No external API or credentials.
 import {expectedPrompt} from './prompt.mjs';
+import {createHash} from 'node:crypto';
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
@@ -374,6 +375,13 @@ try {
     assert.equal(requests.at(-3).instructions,first.instructions);
     assert.ok(first.instructions.startsWith("You are a coding agent. You run inside a minimal framework:"));
     const compacted = requests.at(-1);
+    // Normal mode restores the exact upstream suffix even mid-session. The saved custom
+    // prompt above is untouched; migration re-enables the persisted project preference.
+    assert.ok(first.instructions.startsWith(compacted.instructions + "\nFor development tasks"));
+    const start = compacted.instructions.indexOf("\nThis is an interactive session");
+    assert.ok(start > 0);
+    assert.equal(createHash('sha256').update(compacted.instructions.slice(start)).digest('hex'),
+      '6ed908f5ba10691d166462eb85282d5439bb81532e3416fc002a16443a3dce79');
     assert.ok(compacted.input[0].content[0].text.includes("SYNTHETIC_HANDOFF"));
     assert.ok(!JSON.stringify(compacted.input).includes("old detail"));
     assert.ok(JSON.stringify(compacted.input).includes("RESUME_SUCCESS"));

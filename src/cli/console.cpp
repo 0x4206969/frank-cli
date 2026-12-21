@@ -25,6 +25,7 @@ constexpr Command commands[] = {
     {L"/help", L"All commands"}, {L"/diff", L"Inspect changed lines"},
     {L"/tools", L"Toggle tool output · /tools last"}, {L"/model", L"Select a model"},
     {L"/thinking", L"Set reasoning effort"}, {L"/context", L"Working context"},
+    {L"/verbosity", L"Final answer detail"},
     {L"/history", L"Saved exchanges"}, {L"/handoff", L"Prepare a handoff"},
     {L"/restart", L"Restart FreeHand"}, {L"/update", L"Manage local builds"},
     {L"/improve", L"Work on FreeHand"}, {L"/memory", L"Project notes"},

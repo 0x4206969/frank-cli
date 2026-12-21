@@ -77,11 +77,14 @@ Run `fhwin` in Windows Terminal and type `/help`. The two-line welcome shows you
 | `/runtime` | Show the profile, prompt match, tool and transcript format, first-message prefix, auto-trim, recall, summaries, meter and snapshots. No provider request. |
 | `/prompt migrate` | After `yes`, back up this session’s prompt under `.state/prompt-<id>.md` and adopt the current base for subsequent calls. No transcript conversion, new model, replay or history deletion. Backups are private; to revert, close the session and copy the backup over its `prompt.md`. |
 | `/model` | Select by number or type a Responses model ID. ChatGPT lists visible models from the service. API/custom endpoints accept the model ID you supply. `/model default` removes the project override. Changing model starts a new session, keeping the old one resumable. |
+| `/verbosity [LEVEL]` | Choose the final answer style for this project: `concise`, `normal` (Microsoft default), `detailed`, or `engineering`. For change reports with files, tests, measurements and delivery status, use `/verbosity engineering`. Takes effect on the next request, including after a restart. |
 | `/thinking` | Pick `default`, `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `/thinking high` changes the next request without resetting history. `default` omits `reasoning.effort`. Support varies by model and provider. |
 | `/persist on` | Pin this project’s interactive conversation, starting with the current session or the next one you open. The next interactive launch resumes it on your first task. `/persist off` stops automatic resume; `/persist` shows the setting. |
 | `/new` | Start fresh on the next task. Does not delete saved history. |
 | `/tools` | Toggle result previews. `/tools on` expands completed command results, `/tools off` collapses them, `/tools last` displays the latest preview. Output can include sensitive data. |
 | `/status` | Show sign-in and current session settings. |
+
+In standard interactive sessions, `/prompt` shows the base plus Microsoft’s interactive and progress instructions. After five silent model replies or 60 seconds with a silent reply, the next existing request can carry a reminder. At most three reminders are sent until the assistant speaks. No timer starts an extra model call. `/runtime` shows whether reminders and the selected answer style apply. `normal` adds no Windows-specific style guidance. These additions never rewrite `prompt.md`, and are disabled for `-p`, `--paper` and saved custom prompts. Changing the setting doesn't remove previous messages.
 
 Use `--no-project-context` to omit the working-directory and trusted project-file prefix on the first user message without disabling workspace recovery. It does not remove existing messages. A new branch gets the current base prompt with its own path; resuming an existing session keeps its saved prompt.
 

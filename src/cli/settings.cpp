@@ -252,6 +252,7 @@ Options preview_runtime(const Args& a, const fs::path& cwd) {
     o.api = values.value("wire", "responses");
     o.paper = values.value("paper", false);
     o.control_window = values.value("control_window", 0LL);
+    o.interactive = a.interactive;
     if (resume) o.instructions = read_file(o.session / "prompt.md");
     else o.instructions = prompt_template();
     return o;
