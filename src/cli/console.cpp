@@ -165,6 +165,89 @@ void metadata(Row& meta, const PromptStatus& status, const Palette& p) {
     field(p.muted,L"  ",status.mode);
     meta.right(p.muted,context);
 }
+// Ask supporting terminals to delimit pasted text, only while the editor
+// owns input. Keep Win32 key events for navigation and modifier shortcuts.
+struct BracketedPaste {
+    DWORD original = 0;
+    bool enabled = GetConsoleMode(output(),&original) &&
+        SetConsoleMode(output(),original | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    BracketedPaste() { if (enabled) print(L"\033[?2004h"); }
+    ~BracketedPaste() {
+        if (enabled) {
+            print(L"\033[?2004l");
+            SetConsoleMode(output(),original);
+        }
+    }
+};
+
+// A CR is a line break in both Windows clipboard text and terminal pastes.
+// Preserve indentation and blank lines, but never interpret control keys.
+void normalize_paste(std::wstring& text) {
+    size_t out = 0;
+    wchar_t prev = 0;
+    for (auto c : text) {
+        if (c == L'\r' || (c == L'\n' && prev != L'\r')) text[out++] = L'\n';
+        else if (c == L'\t' || (c >= 32 && (c < 127 || c >= 160))) text[out++] = c;
+        prev = c;
+    }
+    text.resize(out);
+}
+
+// Ctrl+V can be intercepted by the terminal. Some hosts frame a paste with
+// ESC[200~ ... ESC[201~; others inject a burst of ordinary key records. For
+// the latter, a CR followed immediately by more text is not a submit key.
+// Peek before draining so the next editor key (especially Enter) stays queued.
+bool terminal_paste(HANDLE input, wchar_t first, std::stop_token stop, std::wstring& text) {
+    constexpr std::wstring_view start = L"[200~", end = L"\033[201~";
+    const bool marked = first == L'\033';
+    bool started = false;
+    INPUT_RECORD events[512];
+    // A short quiet period separates unmarked bursts. Once a start marker
+    // is seen, allow slower transfers and recover from a missing end marker.
+    constexpr ULONGLONG burst = 16, incomplete = 2000;
+    auto deadline = GetTickCount64()+burst;
+    while (!stop.stop_requested()) {
+        DWORD n = 0;
+        if (!PeekConsoleInputW(input,events,512,&n)) break;
+        DWORD take = 0;
+        size_t matched = 0;
+        bool done = false;
+        for (; take < n; ++take) {
+            auto& e = events[take];
+            if (e.EventType != KEY_EVENT || !e.Event.KeyEvent.bKeyDown) continue;
+            const auto& key = e.Event.KeyEvent;
+            wchar_t c = key.uChar.UnicodeChar;
+            if (!c && (key.wVirtualKeyCode == VK_SHIFT || key.wVirtualKeyCode == VK_CONTROL ||
+                       key.wVirtualKeyCode == VK_MENU)) continue;
+            if (marked && !started) {
+                if (c != start[matched++]) return false;
+                if (matched == start.size()) started = true;
+                continue;
+            }
+            if (!marked) {
+                if (c < 32 && c != L'\r' && c != L'\n' && c != L'\t') { done = true; break; }
+                if (!started) { text += L'\r'; started = true; }
+            }
+            text.append(key.wRepeatCount,c);
+            if (marked && text.ends_with(end)) {
+                text.resize(text.size()-end.size());
+                ++take;
+                done = true;
+                break;
+            }
+        }
+        if (started && take) {
+            DWORD read = 0;
+            if (!ReadConsoleInputW(input,events,take,&read) || read != take) throw Cancelled{};
+            deadline = GetTickCount64() + (marked ? incomplete : burst);
+        }
+        if (done || GetTickCount64() >= deadline) break;
+        if (!started || !n) Sleep(1);
+    }
+    if (started) normalize_paste(text);
+    return started;
+}
+
 std::wstring paste() {
     if (!OpenClipboard(nullptr)) return {};
     struct Close { ~Close() { CloseClipboard(); } } close;
@@ -174,8 +257,7 @@ std::wstring paste() {
     if (!chars) return {};
     std::wstring text(chars,wcsnlen(chars,GlobalSize(data)/sizeof(wchar_t)));
     GlobalUnlock(data);
-    std::erase(text,L'\r');
-    std::erase_if(text,[](wchar_t c){ return c < 32 && c != L'\n'; });
+    normalize_paste(text);
     return text;
 }
 size_t previous(std::wstring_view text, size_t i) {
@@ -664,6 +746,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         caretX = std::min({2+layout.column,w,int(info.dwSize.X)-1});
         move(caretX,inputY);
     };
+    BracketedPaste bracketed;
     draw(false);
     while (!stop.stop_requested()) {
         auto wait = WaitForSingleObject(input, 100);
@@ -677,6 +760,14 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
         const auto& key = event.Event.KeyEvent;
         wchar_t ch = key.uChar.UnicodeChar;
+        if (ch == L'\033' || (ch == L'\r' && !(key.dwControlKeyState & SHIFT_PRESSED))) {
+            std::wstring value;
+            if (terminal_paste(input,ch,stop,value)) {
+                text.insert(cursor,value); cursor += value.size();
+                cycle.clear(); goal = -1; selected = 0; dismissed = false;
+                draw(false); continue;
+            }
+        }
         bool vertical = key.wVirtualKeyCode == VK_UP || key.wVirtualKeyCode == VK_DOWN;
         if (!vertical) goal = -1;
         if (key.wVirtualKeyCode == VK_ESCAPE && !cycle.empty()) {

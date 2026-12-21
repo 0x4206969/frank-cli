@@ -178,7 +178,15 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_line(input, L"/model fixture") || !expect(L"Model: fixture")) return 19;
             if (!type_line(input, L"/thi\t high") || !expect(L"Thinking: high")) return 20;
             if (!type_line(input, L"/persist on") || !expect(L"Project persistence: on")) return 21;
-            if (!type_line(input, L"line one\nline two") || !expect(L"exit 1,") || !expect(L"STREAM_SUCCESS")) return 22;
+            // Combine unmarked and bracketed terminal pastes into one turn.
+            // Split the bracketed text across reads, even inside CRLF.
+            auto draftStart = cursor;
+            if (!type_keys(input,L"line one\rline two") || !expect(L"  line two")) return 80;
+            cursor = draftStart;
+            if (!type_keys(input,L"\033[200~\r")) return 81;
+            Sleep(60);
+            if (!type_keys(input,L"\n\r/quit\r\n\tlast line\033[201~") || !expect(L"  last line")) return 82;
+            if (!type_keys(input,L"\r") || !expect(L"exit 1,") || !expect(L"STREAM_SUCCESS")) return 22;
             auto transcript = screen();
             auto start = transcript.find(L"› line one");
             if (start == transcript.npos || transcript.find(L"  line two") != start+after.dwSize.X ||
@@ -224,6 +232,14 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
         }
         return 55;
     }
+    // Some terminals consume Ctrl+V and send the clipboard as key events.
+    // Even a trailing CR and a line that looks like a command must stay in the draft.
+    std::wstring report = L"Report\r";
+    for (int i = 0; i < 300; ++i) report += L"section " + std::to_wstring(i) + L"\r";
+    report += L"\r\n/quit\rfinal\r";
+    if (!type_keys(input,report) || !expect(L"305/305")) return 78;
+    if (!expect(L"› section 299") || !expect(L"  /quit") || !expect(L"  final") || !press(input,VK_ESCAPE)) return 79;
+    cursor = committed;
     // Up/Down keep the preferred column across short rows. The continuation
     // is indented under the draft, with no vertical or horizontal borders.
     if (!type_keys(input,L"abcd\nx\n1234") || !press(input,VK_UP) || !press(input,VK_UP) ||
@@ -257,7 +273,13 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     if (!type_keys(input,L"/the") || !expect(L"Terminal colors")) return 57;
     if (!resize_menu()) return 59;
     cursor = committed;
-    if (!type_line(input,L"\t") || !type_line(input,L"vio") || !expect(L"Theme: violet")) return 42;
+    // Send the filter only after the picker takes ownership of input, not
+    // as one multiline paste into the composer.
+    if (!type_line(input,L"\t")) return 42;
+    DWORD pickerMode = initial;
+    auto deadline = GetTickCount64()+3000;
+    while (GetConsoleMode(input,&pickerMode) && pickerMode == initial && GetTickCount64() < deadline) Sleep(10);
+    if (pickerMode == initial || !type_line(input,L"vio") || !expect(L"Theme: violet")) return 42;
     if (!type_line(input,L"/theme titanium") || !expect(L"Theme: titanium")) return 60;
     if (!type_line(input,L"/theme default") || !expect(L"Theme: titanium")) return 61;
     if (!type_line(input,L"/memory save architecture decision") || !expect(L"Memory updated:")) return 43;
