@@ -75,10 +75,14 @@ public:
 
 class Editor {
     std::vector<std::wstring> history_;
-    std::deque<std::wstring> queue_;
+    struct Pending { std::wstring text; bool steer; };
+    std::deque<Pending> queue_;
+    std::mutex inbox_;
+    std::deque<std::wstring> review_;
     std::wstring pending_;
     size_t caret_ = 0;
 public:
+    std::vector<std::string> take_steering(Footer& footer);
     void while_working(Footer& footer, std::stop_source cancel, const std::function<void()>& work);
     void recall(std::vector<std::wstring> history) { history_ = std::move(history); }
     std::string read(std::stop_token stop, const ConsoleStyle& style, const PromptStatus& status, bool advance);

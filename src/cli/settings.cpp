@@ -41,6 +41,94 @@ Json rates(std::string_view text) {
     return result;
 }
 
+// Microsoft's session.CONTEXT_WINDOWS and common Responses entries in
+// model-metadata.json (d9feaa6). Do not guess windows for unknown models.
+int64_t known_window(const std::string& model) {
+    static constexpr std::pair<std::string_view,int64_t> windows[] = {
+        {"deepseek-chat",128000}, {"deepseek-reasoner",128000}, {"gpt-4o",128000},
+        {"gpt-4o-mini",128000}, {"gpt-5-pro",128000}, {"o1-mini",128000},
+        {"gpt-oss-120b",131072},
+        {"claude-haiku-4-5",200000}, {"claude-opus-4-5",200000}, {"claude-sonnet-4-5",200000},
+        {"glm-4.7",200000}, {"glm-5",200000}, {"gpt-5-mini",200000},
+        {"o1",200000}, {"o3",200000}, {"o3-mini",200000},
+        {"o4-mini",200000},
+        {"grok-4",256000},
+        {"devstral-2512",262144}, {"kimi-k2.6",262144}, {"kimi-k2.7-code",262144},
+        {"gpt-5.1-codex",272000}, {"gpt-5.1-codex-max",272000}, {"gpt-5.1-codex-mini",272000},
+        {"gpt-5.2-codex",272000}, {"gpt-5.4-mini",272000}, {"gpt-5.6-luna",272000},
+        {"gpt-5.6-sol",272000}, {"gpt-5.6-terra",272000}, {"gpt-6-astra",272000},
+        {"gpt-6-luna",272000}, {"gpt-6-sol",272000},
+        {"gpt-5.6",372000},
+        {"gpt-5",400000}, {"gpt-5-codex",400000}, {"gpt-5-nano",400000},
+        {"gpt-5.1",400000}, {"gpt-5.2",400000}, {"gpt-5.2-pro",400000},
+        {"gpt-5.3-codex",400000}, {"gpt-5.4",400000}, {"gpt-5.4-nano",400000},
+        {"gpt-5.5",400000},
+        {"gpt-6.1-sol",500000}, {"grok-4.5",500000}, {"grok-4.6",500000},
+        {"grok-4.7",500000},
+        {"MiniMax-M3",1000000}, {"claude-fable-5",1000000}, {"claude-fable-5-1",1000000},
+        {"claude-fable-5-2",1000000}, {"claude-haiku-5-5",1000000}, {"claude-opus-4-6",1000000},
+        {"claude-opus-4-7",1000000}, {"claude-opus-4-8",1000000}, {"claude-opus-5",1000000},
+        {"claude-opus-5-5",1000000}, {"claude-sonnet-4-6",1000000}, {"claude-sonnet-5",1000000},
+        {"claude-sonnet-5-5",1000000}, {"gpt-4.1",1000000}, {"gpt-4.1-mini",1000000},
+        {"gpt-4.1-nano",1000000}, {"minimax-m3",1000000}, {"qwen3.8-flash",1000000},
+        {"qwen3.8-max",1000000}, {"qwen4-max",1000000},
+        {"MiniMax-M3.1-Flash",1048576}, {"deepseek-v4-flash",1048576}, {"deepseek-v4-pro",1048576},
+        {"deepseek-v4.1-flash",1048576}, {"gemini-2.5-flash",1048576}, {"gemini-2.5-pro",1048576},
+        {"gemini-3.1-pro-preview",1048576}, {"gemini-3.8-flash",1048576}, {"gemini-4-argon",1048576},
+        {"gemini-4-carbon",1048576}, {"gemini-4-hydrogen",1048576}, {"gemini-4-neon",1048576},
+        {"glm-5.3",1048576}, {"glm-5.3-flash",1048576}, {"kimi-k3",1048576},
+        {"kimi-k3.1-pro",1048576}, {"minimax-m3.1-flash",1048576}, {"mistral-large-4",1048576},
+        {"mistral-large-4-0",1048576},
+        {"gpt-5.4-pro",1050000}, {"gpt-5.5-pro",1050000}, {"gpt-6.1-terra",1050000},
+        {"gpt-6.2-astra",1050000}, {"gpt-6.2-sol",1050000},
+    };
+    auto base = base_model(model);
+    for (auto [name,tokens] : windows) if (name == model) return tokens;
+    for (auto [name,tokens] : windows) if (name == base) return tokens;
+    return 0;
+}
+
+ContextPolicy context_policy(const Json& values, const Options& o) {
+    if (o.control_window) return {};
+    auto model = (o.api == "responses" ? "openai-responses" : o.api) + "/" + o.model;
+    auto budget = [](const Json& n, bool positive) {
+        if (!n.is_number_integer() || n < (positive ? 1 : 0) || n > 9007199254740991LL)
+            throw std::invalid_argument("Invalid context token budget.");
+        return n.get<int64_t>();
+    };
+    ContextPolicy result;
+    if (!values.contains("context_window")) result.window = known_window(o.model);
+    else if (!values.at("context_window").is_null())
+        result.window = budget(values.at("context_window"), true);
+    auto config = values.value("compaction", Json::object());
+    if (config.is_null()) return result;
+    if (!config.is_object()) throw std::invalid_argument("Expected a compaction object.");
+    if (config.contains("enabled") && !config.at("enabled").is_boolean())
+        throw std::invalid_argument("compaction.enabled must be true or false.");
+    result.enabled = config.value("enabled", false);
+    auto overrides = config.value("model_overrides", Json::object());
+    if (!overrides.is_object()) throw std::invalid_argument("Expected a model_overrides object.");
+    config.erase("enabled");
+    config.erase("model_overrides");
+    auto apply = [&](ContextPolicy policy, const Json& obj) {
+        if (!obj.is_object()) throw std::invalid_argument("Expected token budgets.");
+        for (auto& [k, v] : obj.items()) {
+            if (k == "threshold_tokens") policy.threshold = v.is_null() ? 0 : budget(v, true);
+            else if (k == "keep_recent_tokens") policy.keep = budget(v, false);
+            else if (k == "reserve_tokens") policy.reserve = budget(v, false);
+            else throw std::invalid_argument("Unknown compaction setting.");
+        }
+        return policy;
+    };
+    result = apply(result, config);
+    for (auto& [key, obj] : overrides.items()) {
+        if (key.find('/') == key.npos) throw std::invalid_argument("Use provider/model in model_overrides.");
+        auto policy = apply(result, obj);
+        if (key == model) result = policy;
+    }
+    return result;
+}
+
 bool valid_id(const std::string& id) {
     return !id.empty() && id.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
@@ -86,6 +174,12 @@ Args parse(int argc, wchar_t** argv) {
             if (++i == argc || !*argv[i]) throw std::invalid_argument("Expected a value for " + arg);
             return narrow(argv[i]);
         };
+        if (arg == "mcp" && a.action == "run") {
+            a.action = "mcp";
+            while (++i < argc) a.workspace_args.push_back(narrow(argv[i]));
+            break;
+        }
+        if (arg == "acp" && a.action == "run") { a.action = "acp"; continue; }
         if (arg == "-h" || arg == "--help") { a.action = "help"; return a; }
         if (arg == "--version") { a.action = "version"; return a; }
         if (arg == "--home") a.home = widen(val());
@@ -99,7 +193,8 @@ Args parse(int argc, wchar_t** argv) {
         else if (arg == "--control-window") a.flags["control_window"] = Json::parse(val(), nullptr, false);
         else if (arg == "--wire") a.flags["wire"] = val();
         else if (arg == "--persistent") a.persistent = true;
-        else if (arg == "--no-project-context") a.no_project_context = true;
+        else if (arg == "--project-context") a.project_context = true;
+        else if (arg == "--no-project-context") a.project_context = false;
         else if (arg == "--no-snapshots") a.no_snapshots = true;
         else if (arg == "--baseline") a.baseline = true;
         else if (arg == "--check") a.benchmark_check = true;
@@ -136,11 +231,11 @@ Args parse(int argc, wchar_t** argv) {
         else throw std::invalid_argument("Unknown argument. Run fhwin --help for usage.");
     }
     if (!a.resume.empty() && (a.cont || !valid_id(a.resume))) throw std::invalid_argument("Invalid session selector.");
-    if (a.action != "run" && (print || a.cont || (!a.resume.empty() && a.action != "performance" && a.action != "branch" && a.action != "timeline" && a.action != "history" && a.action != "context") || a.allow_exec || !a.flags.empty()))
+    if (a.action != "run" && (print || a.cont || (!a.resume.empty() && a.action != "performance" && a.action != "branch" && a.action != "timeline" && a.action != "history" && a.action != "context") || (a.action != "acp" && (a.allow_exec || !a.flags.empty()))))
         throw std::invalid_argument("Cannot combine this command with task options.");
     if (a.direct_bash && a.action != "run" && a.action != "benchmark")
         throw std::invalid_argument("--direct-bash requires a task, interactive session or benchmark.");
-    if (((a.no_snapshots || a.no_project_context) && a.action != "run") || (a.baseline && a.benchmark_check) ||
+    if (((a.no_snapshots || a.project_context) && a.action != "run") || (a.baseline && a.benchmark_check) ||
         ((a.baseline || a.benchmark_check) && a.action != "benchmark"))
         throw std::invalid_argument("Invalid snapshot or benchmark option.");
     a.interactive = a.action == "run" && !print;
@@ -253,6 +348,13 @@ Options preview_runtime(const Args& a, const fs::path& cwd) {
     o.paper = values.value("paper", false);
     o.control_window = values.value("control_window", 0LL);
     o.interactive = a.interactive;
+    if (resume) {
+        auto global = effective_settings(a);
+        for (auto key : {"context_window", "compaction"})
+            if (global.contains(key)) values[key] = global.at(key);
+    }
+    o.model = values.value("model", "gpt-5.4");
+    o.context = context_policy(values, o);
     if (resume) o.instructions = read_file(o.session / "prompt.md");
     else o.instructions = prompt_template();
     return o;
@@ -303,6 +405,8 @@ Config settings(const Args& a, const fs::path& dir, bool resume) {
             throw std::runtime_error("Select the original model when resuming.");
         if (previous.value("wire", "responses") != api || (a.flags.contains("paper") && !previous.value("paper", false)))
             throw std::runtime_error("Use the original session profile and wire format.");
+        for (auto key : {"context_window", "compaction"})
+            if (values.contains(key)) previous[key] = values.at(key);
         previous.update(a.flags);
         values = std::move(previous);
     }
@@ -319,6 +423,7 @@ Config settings(const Args& a, const fs::path& dir, bool resume) {
     if (api != "responses" && (!o.paper || !values.contains("model")))
         throw std::invalid_argument("Use --paper and --model with non-Responses endpoints.");
     o.model = values.value("model", "gpt-5.4");
+    o.context = context_policy(values, o);
     if (o.model.empty()) throw std::invalid_argument("A model name is required.");
     o.thinking = values.value("thinking", "high");
     if (!valid_thinking(o.thinking)) throw std::invalid_argument("Invalid thinking effort.");

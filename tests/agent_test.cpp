@@ -641,3 +641,51 @@ TEST_CASE_METHOD(Harness, "A rolling summary splits task and history without pub
     }
     CHECK(shell.executed.empty());
 }
+
+TEST_CASE_METHOD(Harness, "Steering reaches the next request, even after a final reply") {
+    provider.scripted = {response({call("one"),call("two")}), response({assistant("first")}), response({assistant("final")})};
+    bool first = false, second = false;
+    opts.take_steering = [&]() -> std::vector<std::string> {
+        if (shell.executed.size() == 2 && !std::exchange(first,true)) return {"correct", "also"};
+        if (provider.seen.size() == 2 && !std::exchange(second,true)) return {"last"};
+        return {};
+    };
+    REQUIRE(run().summary == "final");
+    REQUIRE(provider.seen.size() == 3);
+    const auto& input = provider.seen.at(1).at("input");
+    CHECK(input.at(4).at("call_id") == "two");
+    CHECK(input.at(input.size()-2) == message("user","correct"));
+    CHECK(input.back() == message("user","also"));
+    CHECK(provider.seen.at(2).at("input").back() == message("user","last"));
+    CHECK(provider.seen.at(2).at("instructions") == opts.instructions);
+}
+
+TEST_CASE_METHOD(Harness,"Context thresholds use the window edge, preserve recent input and never run summary commands") {
+    CHECK(opts.context.limit() == 0);
+    opts.context.threshold = 900;
+    CHECK(opts.context.limit() == 0);
+    opts.context.window = 2000;
+    opts.context.reserve = 500;
+    CHECK(opts.context.limit() == 1500);
+    opts.context.enabled = true;
+    CHECK(opts.context.limit() == 900);
+    opts.context.keep = 1;
+    store->append(message("user",std::string(12000,'a')));
+    store->append(assistant("old"));
+    store->checkpoint();
+    SECTION("success") {
+        provider.scripted = {response({assistant("prior summary")}),response({assistant("new")})};
+        CHECK(run().summary == "new");
+        REQUIRE(provider.seen.size() == 2);
+        CHECK(provider.seen.front().at("tools").empty());
+        CHECK(provider.seen.back().at("input").dump().find("prior summary") != std::string::npos);
+        CHECK(provider.seen.back().at("input").dump().find("Task") != std::string::npos);
+        CHECK(store->meta().at("summary_requests") == 1);
+    }
+    SECTION("invalid summary") {
+        provider.scripted = {response({call("never")}),response({assistant("without summary")})};
+        CHECK(run().summary == "without summary");
+        CHECK(shell.executed.empty());
+        CHECK(provider.seen.back().at("input").at(1) == assistant("old"));
+    }
+}

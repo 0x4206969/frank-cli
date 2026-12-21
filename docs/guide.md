@@ -47,7 +47,7 @@ Use `/status` to see the current sign-in, `/trust` to approve the current projec
 
 **How fhwin chooses credentials.** Saved login applies only to the default OpenAI endpoint. An explicit `--api-key-env` takes precedence. Without a saved login, the default is `OPENAI_API_KEY`. No automatic switch to API billing occurs when a ChatGPT request is declined. ChatGPT uses the first listed model for the connection unless configured otherwise. API-key sessions default to `gpt-5.4`. Choose a supported Responses model via `--model`. Dollar budgets apply to API pricing only.
 
-`--allow-host-exec` authorizes commands for one invocation. It does not import repository instructions. For a known project, `& $fh trust` asks for confirmation and remembers the canonical directory. Trusted sessions load the first available `AGENTS.md` or `CLAUDE.md` at the project root once, up to 160 KB. Use `& $fh untrust` to remove that permission. Existing sessions retain their history.
+`--allow-host-exec` authorizes commands for one invocation. It does not import repository instructions. For a known project, `& $fh trust` asks for confirmation and remembers the canonical directory. Trust alone does not add instructions to a prompt. Use `& $fh untrust` to remove that permission. Existing sessions retain their history.
 
 ### CLI examples
 
@@ -69,9 +69,9 @@ Use `-p -` to read UTF-8 input from stdin. In PowerShell 7, for example, run `Ge
 
 Run `fhwin` in Windows Terminal and type `/help`. The two-line welcome shows your project and sign-in method without printing your account email. Use `/status` for account details. The borderless prompt shows status and shortcuts above your draft. The bottom row stays in place while you edit, run tools, or receive a streamed reply. It shows the model, thinking effort, project, branch and usage as space permits. Activity appears immediately above it while a task runs. Context, token counts, and estimated API cost or plan status update when the provider returns usage.
 
-**While FreeHand works:** Type or paste a follow-up at any time during a model request or Bash command. The bottom row previews your draft (`│` marks the caret, `↵` marks a newline). Press **Enter** to queue the follow-up without interrupting the current turn. The activity row shows how many prompts are waiting. They run in order, one per turn, after the previous turn succeeds. Shift+Enter inserts a newline; Esc clears only the draft. Slash commands stay in the draft until you press Enter at the idle prompt.
+**While FreeHand works:** Type or paste a follow-up at any time during a model request or Bash command. The bottom row previews your draft (`│` marks the caret, `↵` marks a newline). Press **Enter** to steer: the correction goes to the next model request, after any in-flight response and its commands finish. It does not interrupt a running command. Press **Ctrl+Enter** for a separate task, run in submission order after the active task succeeds. Your terminal must send a distinct Ctrl+Enter event. The activity row counts both kinds. Press **Up** on an empty draft to withdraw the latest pending message and edit it. Shift+Enter inserts a newline; Esc clears only the draft. Slash commands stay in the draft until you press Enter at the idle prompt.
 
-**Stop a turn:** Ctrl+C or Ctrl+Break cancels the active request or command and returns to the same conversation. If a turn stops or fails, queued prompts and any unfinished draft return to the editor together for review instead of sending automatically. It does not undo changes already made; check `/diff` before continuing. In one-shot mode (`-p`), cancellation exits with code 130.
+**Stop a turn:** Ctrl+C or Ctrl+Break cancels the active request or command and returns to the same conversation. If a turn stops or fails, unsent prompts and any unfinished draft return to the editor as separate drafts for review instead of sending automatically. It does not undo changes already made; check `/diff` before continuing. In one-shot mode (`-p`), cancellation exits with code 130.
 
 **Find a command:** Type `/` and a name prefix. If no command starts with your search, FreeHand searches descriptions, too: try `/reasoning` for `/thinking` or `/checkpoint` for `/snapshot` and `/snapshots`. Use Up/Down to select and Tab to fill or cycle. Enter fills a partial match first; it only runs a command already in the draft. Esc undoes a completion or closes the suggestions.
 
@@ -91,7 +91,9 @@ Run `fhwin` in Windows Terminal and type `/help`. The two-line welcome shows you
 
 Standard interactive and `-p` sessions use the same Microsoft FreeHand base prompt. The CLI resolves the transcript path and image format without appending interactive instructions or sending progress reminders. `/prompt` displays the instructions sent to the model. Existing custom prompts are preserved.
 
-Use `--no-project-context` to omit the working-directory and trusted project-file prefix on the first user message without disabling workspace recovery. It does not remove existing messages. A new branch gets the current base prompt with its own path; resuming an existing session keeps its saved prompt.
+The CLI and ACP send your text without adding a working directory, instruction files or MCP notices by default. `--no-project-context` remains accepted for compatibility. In the CLI, explicitly pass `--project-context` to prefix the first message with the working directory and personal `AGENTS.md` from the data folder if present. In trusted directories this also includes instructions from the nearest Git root down to the working directory (outside Git, only the working directory). Each directory contributes `AGENTS.md` or, if absent, `CLAUDE.md` (160 KB combined limit). Review these files before opting in.
+
+A new branch gets the current base prompt with its own path; resuming an existing session keeps its saved prompt.
 
 Standard Responses requests send an opaque session ID as `prompt_cache_key` and enable parallel tool-call proposals (commands still run sequentially). Interactive reasoning requests ask for `summary: auto` except with `default` or `none`. `--paper` omits both cache key and summary. No new tools or prompt instructions are involved.
 
@@ -189,7 +191,7 @@ See the [memory and context review](../research/memory.md) for what trimming hid
 
 Edits are backed up in `.state/context/ID.json` in the private session. A command-run edit only replaces the prefix that existed before that turn; newer calls and results remain. The next provider request validates the candidate. A history rejection rolls back once, preserving later host additions. Refused, incomplete, tool-bearing or non-shrinking summaries are not installed. Concurrent transcript changes take precedence. The host compares estimated token counts, not billed token savings. A summary can lose details and the full summary input can still exceed the provider's limit. Try local trimming first. **Snapshots can be large and contain sensitive material**; they are not automatically expired. Keep the data directory private.
 
-Design references: [Microsoft FreeHand's editable transcript](https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/agent.py), [optional compactor](https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/compaction.py), and the [Freehand paper, Table 8 and ablations](https://arxiv.org/html/2612.02442v1). The paper reports different editing frequencies across tasks, not a universal threshold. This port therefore preserves the model's native edit interface by default. Local search and manual text trimming are Windows-host additions. Normal turns never trigger a summary just because the context is large. **Emergency recovery can incur a charge**: if the provider actually rejects an overlong request, the host may make one or two tool-free requests before retrying. The pinned upstream algorithm targets ~20,000 recent tokens, keeps complete tool groups, rolls previous summaries into the older history and separately summarizes the beginning of a split task. It rechecks spending before each request and archives the original in `/context history`. A second overflow stops without repeating the summary. It skips recovery if no safe cut exists or there is no turn left to retry. The fixed-window research control stays separate.
+Design references: [Microsoft FreeHand's editable transcript](https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/agent.py), [optional compactor](https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/compaction.py), and the [Freehand paper, Table 8 and ablations](https://arxiv.org/html/2612.02442v1). The paper reports different editing frequencies across tasks, not a universal threshold. This port therefore preserves the model's native edit interface by default. Local search and manual text trimming are Windows-host additions. A known context window can trigger a paid fallback summary before overflow (see [context budgets](#context-budgets)). **Emergency recovery can incur a charge**: if the provider actually rejects an overlong request, the host may make one or two tool-free requests before retrying. The pinned upstream algorithm targets ~20,000 recent tokens, keeps complete tool groups, rolls previous summaries into the older history and separately summarizes the beginning of a split task. It rechecks spending before each request and archives the original in `/context history`. A second overflow stops without repeating the summary. It skips recovery if no safe cut exists or there is no turn left to retry. The fixed-window research control stays separate.
 
 A provider rejection specifically identifying incompatible image or reasoning history can trigger one archived repair and retry. Configuration, access and content-policy errors do not trigger this repair. A failed provider retry restores the previous history, without re-running earlier commands.
 
@@ -305,6 +307,50 @@ Each `log/timeline.jsonl` record has a submission ID and `origin_unix_ms`. Each 
 
 **Research basis:** [Microsoft FreeHand](https://github.com/microsoft/FreeHand) uses a per-turn meter and a separate [runtime call trace and tool journal](https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/agent.py). [Freehand: The Bitter Lesson Comes to Agent Harnesses, Appendix H.1](https://arxiv.org/html/2612.02442v1#A8.SS1) separates model wait and local execution and excludes upstream HTTP backoff for its net-runtime comparison. These Windows measurements are raw client-side observations, not the paper's hardware/API-normalized benchmark. We separate all retry sleeps, including connection retries. Calls in this host execute serially.
 
+### Editor integration (ACP)
+
+Sign in using the CLI and run `fhwin trust` in the workspace after reviewing its instructions. Configure a trusted ACP v1 editor to launch **the executable** `fhwin.exe` with argument `acp`. Standard input/output carry newline-delimited JSON-RPC, not a terminal UI. The editor must supply an absolute working directory. Do not expose this process to untrusted clients: it runs local commands and can launch client-supplied MCP servers without a per-command prompt.
+
+Supported methods: `initialize`, `session/new`, `session/load`, `session/prompt`, `session/cancel`. Use the full session ID and same directory to replay history without rerunning commands. One prompt runs at a time per session. Different sessions can run concurrently. Supports text, resource references, embedded text and supported images, not audio. Resource links are not fetched. Configure authentication outside ACP.
+
+### MCP tools
+
+Register only trusted programs and endpoints. In PowerShell, replacing the example paths and tool names:
+
+```powershell
+& $fh mcp add local -- node 'C:\tools\server.mjs'
+& $fh mcp add docs --url https://example.com/mcp --header 'Authorization=Bearer ${DOCS_TOKEN}'
+& $fh mcp
+& $fh mcp tools local
+& $fh mcp tools local status
+& $fh mcp call local status '{}'
+& $fh mcp remove local
+```
+
+Global definitions live under `mcp_servers` in `settings.json`. Use `${NAME}` rather than raw secrets in `--header` or `--env` values. Use an executable, not a shell command string, for stdio. Streamable HTTP supports JSON and event-stream replies over HTTPS (plain HTTP only on numeric loopback); legacy SSE servers are not supported. Restart the CLI to pick up configuration changes.
+
+The model still has one tool: Bash. Server names and usage are not added to the prompt. When configured, the shell provides `freehand mcp` for discovery, `freehand mcp tools SERVER [TOOL]` and `freehand mcp call SERVER TOOL 'JSON'`. Tool results are visible to the model. ACP `mcpServers` bindings last for that session; provide them again on load. The host saves their names, not editor-provided command lines, environment or headers. Avoid name collisions with global servers.
+
+### Context budgets
+
+`/runtime` reports the effective policy. Example `settings.json` fragment for optional earlier summaries:
+
+```json
+{
+  "compaction": {
+    "enabled": true,
+    "threshold_tokens": 120000,
+    "reserve_tokens": 16384,
+    "keep_recent_tokens": 20000,
+    "model_overrides": {
+      "openai-responses/gpt-5.4": {"threshold_tokens": 300000}
+    }
+  }
+}
+```
+
+The default `enabled: false` disables the early threshold, **not** the fallback at the known model window minus the reserve. Set top-level `context_window` to a positive token count for a custom window or `null` to disable window-based fallback. Unknown models have no inferred window. When both thresholds apply, the lower one wins. Summaries use the configured provider and can incur charges. Estimates can differ from provider usage; overflow recovery remains available. The context backup and tool-pair rules above still apply.
+
 ### Configuration
 
 The default data folder is `%LOCALAPPDATA%\FreeHandCpp`. Use `FHWIN_HOME` or `--home` to choose a dedicated, private, absolute path on a local fixed drive. New data folders receive a user and SYSTEM access list. Existing folder permissions are preserved. Keep this folder outside your projects.
@@ -356,4 +402,4 @@ The Windows workflow scans full history with checksum-pinned Gitleaks, builds an
 
 ## Scope
 
-This preview focuses on the native CLI. It has no desktop or web UI, ACP, MCP, routine rolling summarization, or session interchange with the upstream Python app. The ZIP is unsigned. The implementation uses [nlohmann/json](https://github.com/nlohmann/json) and includes its license in the release package. Git for Windows is installed separately.
+This preview focuses on the native CLI. It has no desktop or web UI or session interchange with the upstream Python app. The ZIP is unsigned. The implementation uses [nlohmann/json](https://github.com/nlohmann/json) and includes its license in the release package. Git for Windows is installed separately.

@@ -118,7 +118,7 @@ try {
   const dir = lastSession();
   const id = path.basename(dir);
   const file = path.join(dir, "transcript.json");
-  assert.ok(!JSON.stringify(requests[0]).includes("PRIVATE_PROJECT_INSTRUCTIONS"));
+  assert.equal(requests[0].input[0].content[0].text,"seed");
 
   assert.equal(requests[0].instructions,expectedPrompt(dir));
   assert.deepEqual(requests[0].reasoning,{effort:'high'});
@@ -284,13 +284,53 @@ try {
   assert.equal(read(path.join(project, "crash.txt")).trim(), "once");
 
   await run(["trust"], 0, "yes\n");
-  answer(reply("trusted"));
-  await run(["--api-base", base, "-p", "trusted task"]);
-  assert.ok(JSON.stringify(requests.at(-1)).includes("PRIVATE_PROJECT_INSTRUCTIONS"));
+  // Parents only up to the nearest Git root, per-folder CLAUDE fallback,
+  // personal instructions first. Never modify the actual system prompt.
+  fs.mkdirSync(path.join(root,".git"));
+  fs.writeFileSync(path.join(home,"AGENTS.md"),"PERSONAL_MARKER");
+  fs.writeFileSync(path.join(root,"CLAUDE.md"),"ROOT_MARKER");
+  fs.writeFileSync(path.join(project,"CLAUDE.md"),"SHADOWED_MARKER");
+  // Neither trust nor a configured MCP server may change a user's prompt.
+  await run(["mcp","add","fixture","--",process.execPath]);
+  for (const [extra,task] of [[[],"trusted task"],[["-c"],"resumed task"]]) {
+    answer(reply("trusted"));
+    await run(["--api-base",base,...extra,"-p",task]);
+    const request = requests.at(-1);
+    assert.equal(request.instructions,expectedPrompt(lastSession()));
+    assert.equal(request.input.at(-1).content[0].text,task);
+    assert.doesNotMatch(JSON.stringify(request.input),/PERSONAL_MARKER|ROOT_MARKER|PRIVATE_PROJECT_INSTRUCTIONS|MCP servers:|Working directory:/);
+  }
+  await run(["mcp","remove","fixture"]);
+  answer(reply("explicit project context"));
+  await run(["--api-base", base, "--project-context", "-p", "trusted task"]);
+  const trusted = requests.at(-1).input[0].content[0].text;
+  assert.match(trusted,/PERSONAL_MARKER[\s\S]*ROOT_MARKER[\s\S]*PRIVATE_PROJECT_INSTRUCTIONS[\s\S]*trusted task/);
+  assert.doesNotMatch(trusted,/SHADOWED_MARKER/);
+  assert.equal(requests.at(-1).instructions,expectedPrompt(lastSession()));
   answer(reply("no project context"));
   await run(["--api-base",base,"--no-project-context","-p","raw task"]);
   assert.equal(requests.at(-1).input[0].content[0].text,"raw task");
   assert.equal(requests.at(-1).instructions,expectedPrompt(lastSession()));
+  fs.rmdirSync(path.join(root,".git"));
+  fs.unlinkSync(path.join(home,"AGENTS.md"));
+  fs.unlinkSync(path.join(root,"CLAUDE.md"));
+  fs.unlinkSync(path.join(project,"CLAUDE.md"));
+
+  // On resume, use a measured request plus its new suffix. The per-model
+  // override wins and the summary is a tool-free call, not a new task.
+  const settings = path.join(home,"settings.json");
+  fs.writeFileSync(settings,JSON.stringify({compaction:{enabled:true,threshold_tokens:50000,
+    model_overrides:{"openai-responses/gpt-5.4":{threshold_tokens:120,keep_recent_tokens:1}}}}));
+  answer(reply("old result "+"x".repeat(5000)));
+  await run([...flags,"-p","start context test"]);
+  answer(reply("saved summary")); answer(reply("after shrink"));
+  await run([...flags,"-c","-p","keep this"]);
+  assert.equal(requests.at(-2).tools.length,0);
+  assert.match(requests.at(-1).input[0].content[0].text,/saved summary/);
+  assert.equal(requests.at(-1).input.at(-1).content[0].text,"keep this");
+  fs.writeFileSync(settings,JSON.stringify({compaction:{enabled:"yes"}}));
+  await run([...flags,"-p","bad policy"],2);
+  fs.unlinkSync(settings);
   await run(["untrust"]);
   await run(["--api-base", base, "-p", "denied again"], 2);
 
@@ -402,8 +442,8 @@ try {
       assert.equal(input.at(-1).role, "user");
       assert.equal(input.at(-1).content[0].text, prompt);
     }
-    assert.deepEqual(recovered.filter(item => item.role === "user").slice(-3).map(item => item.content[0].text),
-      ["stall", "draft\ntest!", "next"]);
+    assert.deepEqual(recovered.filter(item => item.role === "user").slice(-4).map(item => item.content[0].text),
+      ["stall", "draft\ntest!", "next", "steer now"]);
     assert.equal(recovered.filter(item => item.type === "function_call_output" &&
       item.call_id === "interactive_stop" && item.output.includes("interrupted")).length, 1);
     const first = consoleTurns.at(-6), resumed = consoleTurns.at(-4);

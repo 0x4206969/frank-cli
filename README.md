@@ -6,6 +6,8 @@ A native C++20 port of [Microsoft FreeHand](https://github.com/microsoft/FreeHan
 
 Work with a coding agent in your terminal or send a single task from PowerShell. The agent runs commands through Git Bash. You can edit the transcript, resume a session, and track token usage. The executable runs without Python, Node.js, or WSL.
 
+While the agent works, **Enter** steers its next step and **Ctrl+Enter** queues a new task. See the guide for [interactive controls](docs/guide.md#interactive-controls), [context budgets](docs/guide.md#context-budgets), [editor integration (ACP)](docs/guide.md#editor-integration-acp) and [MCP tools](docs/guide.md#mcp-tools).
+
 ## Build and run
 
 Install [Git for Windows](https://gitforwindows.org/), Visual Studio 2022 Build Tools with **Desktop development with C++** and a Windows SDK, CMake 3.25+, Ninja, and vcpkg. The test suite also requires Node.js 22+.

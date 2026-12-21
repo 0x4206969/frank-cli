@@ -178,6 +178,8 @@ void Stream::dispatch() {
     if (kind.empty()) kind = event_;
     if (kind == "error") {
         throw classify_error(200, packet.contains("error") ? packet.at("error") : packet);
+    } else if (kind == "response.reasoning_summary_text.delta" && packet.contains("delta") && packet.at("delta").is_string()) {
+        if (emit_) emit_({{"type", "reasoning_summary"}, {"text",packet.at("delta")}});
     } else if (kind == "response.output_text.delta") {
         if (!packet.contains("delta") || !packet.at("delta").is_string()) malformed();
         if (emit_) emit_({{"type", "text"}, {"text", packet.at("delta")}});

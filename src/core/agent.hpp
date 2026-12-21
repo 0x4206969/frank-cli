@@ -7,6 +7,11 @@ namespace fh {
 struct Prices {
     double input, cached, output, write; // USD per million tokens
 };
+struct ContextPolicy {
+    int64_t window = 0, threshold = 0, reserve = 16384, keep = 20000;
+    bool enabled = false;
+    int64_t limit() const;
+};
 struct Options {
     std::string model;
     std::string instructions;
@@ -25,6 +30,9 @@ struct Options {
     bool interactive = false;
     bool chatgpt = false;
     std::string thinking = "high";
+    ContextPolicy context;
+    std::function<std::vector<std::string>()> take_steering;
+    Json attachments = Json::array();
 };
 std::string base_model(std::string_view model);
 void apply_model_prices(Options& opts);

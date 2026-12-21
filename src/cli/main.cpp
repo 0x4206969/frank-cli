@@ -1,4 +1,5 @@
 #include "cli/runtime.hpp"
+#include "cli/integrations.hpp"
 #include "cli/context_view.hpp"
 #include "cli/workspace_view.hpp"
 #include "cli/performance.hpp"
@@ -33,6 +34,11 @@ constexpr auto help = R"(fhwin  Native Windows coding agent
   fhwin /status | /logout           Inspect or clear saved sign-in
   fhwin trust | untrust             Set execution permission for this directory
   fhwin sessions                    List resumable sessions for this directory
+  fhwin acp                         Serve Agent Client Protocol v1 over stdio
+  fhwin mcp                         List configured MCP servers
+  fhwin mcp add NAME [--env K=V] -- PROGRAM [ARGS...]
+  fhwin mcp add NAME --url URL [--header K=V]
+  fhwin mcp remove NAME | tools NAME [TOOL] | call NAME TOOL [JSON]
   fhwin context [--resume ID]       Inspect saved context (also --json)
   fhwin history [--resume ID]       Show saved exchanges (also --json)
   fhwin workspace snapshots|files|show|diff|filehistory|changes [--json]
@@ -47,7 +53,7 @@ constexpr auto help = R"(fhwin  Native Windows coding agent
   fhwin -c -p "follow up"           Continue here, or use --resume ID
   fhwin                             Start an interactive session (/help for controls)
 
-  --no-project-context              Omit working directory and project files from the first message
+  --project-context                 Include working directory and instruction files in the first message (off by default)
   --no-snapshots                    Skip automatic workspace recovery for this run
   --allow-host-exec                 Allow host commands for this invocation
   --paper                           Appendix B runtime (fresh -p recommended)
@@ -220,18 +226,6 @@ void doctor(const Args& a, const fs::path& cwd) {
     }
 }
 
-std::string with_project_context(const fs::path& cwd, std::string task, bool trust) {
-    std::string context = "Working directory: " + utf8(cwd) + "\n";
-    if (trust) {
-        auto path = project_instruction_file(cwd);
-        if (!path.empty()) {
-            if (fs::file_size(path) > 160000) throw std::runtime_error("Project instructions exceed 160 KB.");
-            context += "Project instructions from " + utf8(path.filename()) + ":\n" + read_file(path) + "\n";
-        }
-    }
-    return context + "\n" + task;
-}
-
 std::string login_status(const fs::path& home, bool brief = false) {
     auto info = login_info(home);
     // Keep account identifiers out of the welcome screen. /status retains details.
@@ -292,7 +286,7 @@ void sign_out(const fs::path& home, std::stop_token stop) {
 }
 
 bool confirm_trust(const fs::path& home, const fs::path& cwd) {
-    write("Trust " + utf8(cwd) + "?\nThis loads project instructions and allows model-selected commands "
+    write("Trust " + utf8(cwd) + "?\nThis allows model-selected commands "
           "to access your files and network as you. Type yes to proceed: ", true);
     if (line() != "yes") return false;
     set_trust(home, cwd, true);
@@ -340,7 +334,7 @@ constexpr auto commands = R"(  /model [ID]           Choose a model; /model defa
   /login  /logout  /trust  /status  /help  /quit
   /: search commands by name or purpose   Esc: undo a completion
   Shift+Enter or Ctrl+J: newline   Tab: complete   Esc: close menu or clear draft
-  While working: Enter queues a follow-up   Ctrl+C stops and restores unsent text
+  While working: Enter steers · Ctrl+Enter queues · ↑ takes back · Ctrl+C stops
   Up/Down: move between lines; browse history at the first or last line
 )";
 
@@ -404,6 +398,10 @@ void show_timeline(const fs::path& session, bool latest, bool json) {
 }
 
 int run(Args& a, std::string& id) {
+    if (a.action == "acp" || a.action == "mcp") {
+        private_home(a.home);
+        return a.action == "acp" ? run_acp(a) : run_mcp(a);
+    }
     if (a.action == "help") { write(help); return 0; }
     if (a.action == "version") { write("fhwin " FHWIN_VERSION "\n"); return 0; }
     if (a.action == "login" || a.action == "status" || a.action == "logout") {
@@ -500,6 +498,7 @@ int run(Args& a, std::string& id) {
     SessionInfo info;
     Config cfg;
     std::unique_ptr<IProvider> provider;
+    std::unique_ptr<Mcp> mcp;
     std::unique_ptr<IShell> shell;
     std::unique_ptr<ISessionStore> store;
     Interrupts interrupts(a.interactive);
@@ -703,6 +702,7 @@ int run(Args& a, std::string& id) {
                  event.at("files").get<size_t>(), event.at("excluded").get<size_t>(),
                  event.at("snapshot").get<std::string>().substr(0,12)), true, Ink::accent);
         }
+        else if (kind == "steer") write("› " + event.at("text").get<std::string>() + "\n", true, Ink::accent);
         else if (kind == "session") write("Session " + id + "\n", true, Ink::muted);
         else if (kind == "tool_start") {
             auto desc = event.value("description", "");
@@ -1099,9 +1099,12 @@ int run(Args& a, std::string& id) {
                 cfg = settings(a, info.dir, resume);
                 provider = cfg.opts.chatgpt ? plan_provider(a.home, cfg.profile)
                                             : make_provider(cfg.base, std::move(cfg.api_key), cfg.opts.api, cfg.opts.paper);
-                shell = make_shell(cfg.bash, cwd, info.dir, cfg.key_env, a.direct_bash, !cfg.opts.paper && !a.no_snapshots);
+                mcp = cfg.opts.paper ? nullptr : std::make_unique<Mcp>(a.home, cwd, info.dir);
+                shell = make_shell(cfg.bash, cwd, info.dir, cfg.key_env, a.direct_bash,
+                                   !cfg.opts.paper && !a.no_snapshots, mcp ? mcp->endpoint() : "");
                 if (!resume) {
-                    auto first_task = (cfg.opts.paper || a.no_project_context) ? a.task : with_project_context(cwd, a.task, project_trusted);
+                    auto first_task = (!cfg.opts.paper && a.project_context)
+                        ? with_project_context(a.home, cwd, a.task, project_trusted) : a.task;
                     create_session(cfg, cwd, a.task);
                     a.task = std::move(first_task);
                 }
@@ -1132,6 +1135,7 @@ int run(Args& a, std::string& id) {
             auto started = std::chrono::steady_clock::now();
             Result result;
             while_working([&] {
+                if (ui) cfg.opts.take_steering = [&] { return editor.take_steering(footer); };
                 result = submit(cfg.opts, a.task, *store, *provider, *shell, interrupts.token(), emit,
                     [&](std::string_view text) {
                         if (live) reply.finish(text);

@@ -532,7 +532,7 @@ void Footer::paint(bool force) {
     if (queued_) activity.add(L"",std::format(L"{} queued  ",queued_));
     std::wstring_view hint = L"Ctrl+C stop";
     if (!preview_.empty() && w >= 60)
-        hint = command_ ? L"Enter when idle · Ctrl+C stop" : L"Enter queue · Ctrl+C stop";
+        hint = command_ ? L"Enter when idle · Ctrl+C stop" : L"Enter steer · Ctrl+Enter queue · ↑ recall";
     activity.clipped(L"",label_,w >= 36 ? width(hint)+2 : 0);
     activity.right(L"",hint);
     line(0,activity.data);
@@ -603,6 +603,17 @@ void Footer::show(const PromptStatus& status, const std::string& label, bool bus
     wake_.notify_one();
 }
 
+std::vector<std::string> Editor::take_steering(Footer& footer) {
+    std::lock_guard lock(inbox_);
+    std::vector<std::string> result;
+    for (auto& item : queue_) if (item.steer) result.push_back(narrow(item.text));
+    if (!result.empty()) {
+        std::erase_if(queue_, [](const Pending& p) { return p.steer; });
+        footer.preview(pending_,caret_,queue_.size());
+    }
+    return result;
+}
+
 void Editor::while_working(Footer& footer, std::stop_source cancel, const std::function<void()>& work) {
     // Exactly one reader owns input. Join it before read() takes over, even
     // on errors. A paste already in progress must finish as a single edit.
@@ -631,13 +642,20 @@ void Editor::while_working(Footer& footer, std::stop_source cancel, const std::f
                 continue;
             }
             try {
-                if (!insert_paste(input,key,{},pending_,caret_)) {
+                std::lock_guard lock(inbox_);
+                if (key.wVirtualKeyCode == VK_UP && pending_.empty() && !queue_.empty()) {
+                    pending_ = std::move(queue_.back().text);
+                    queue_.pop_back();
+                    caret_ = pending_.size();
+                } else if (!insert_paste(input,key,{},pending_,caret_)) {
                     if (key.wVirtualKeyCode == VK_RETURN || ch == L'\r' || ch == L'\n') {
-                        if ((key.dwControlKeyState & SHIFT_PRESSED) || ch == L'\n') {
+                        bool separate = key.wVirtualKeyCode == VK_RETURN &&
+                            (key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED));
+                        if ((key.dwControlKeyState & SHIFT_PRESSED) || (!separate && ch == L'\n')) {
                             pending_.insert(caret_++,1,L'\n');
                         } else {
                             if (pending_.find_first_not_of(L" \t\n") == pending_.npos || command_draft(pending_)) continue;
-                            queue_.push_back(std::exchange(pending_,{}));
+                            queue_.push_back({std::exchange(pending_,{}), !separate});
                             caret_ = 0;
                         }
                     } else if (!edit_key(key,pending_,caret_)) continue;
@@ -654,23 +672,21 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     std::wstring text, draft, prefix;
     const bool queued = advance && !queue_.empty();
-    const bool review = !advance && !queue_.empty();
-    if (queued) {
-        text = std::move(queue_.front());
-        queue_.pop_front();
-    } else if (review) {
-        // Never start more work after a stop or failure. Restore unsent text
-        // for review, keeping the caret in any draft typed after queuing.
-        for (const auto& item : queue_) {
-            if (!text.empty()) text += L"\n\n";
-            text += item;
-        }
+    const bool review = !review_.empty() || (!advance && !queue_.empty());
+    if (!advance) {
+        for (auto& item : queue_) review_.push_back(std::move(item.text));
         queue_.clear();
-        if (!pending_.empty()) text += L"\n\n";
-        caret_ += text.size();
-        text += pending_;
-        pending_.clear();
-    } else text.swap(pending_);
+    }
+    if (queued) {
+        text = std::move(queue_.front().text);
+        queue_.pop_front();
+    } else if (pending_.empty() && !review_.empty()) {
+        // Cancelled submissions remain separate drafts, never auto-run.
+        pending_ = std::move(review_.front());
+        review_.pop_front();
+        caret_ = pending_.size();
+    }
+    if (!queued) text.swap(pending_);
     size_t cursor = queued ? text.size() : std::exchange(caret_,0);
     size_t index = history_.size(), completion = 0, selected = 0;
     Matches matches, cycle;

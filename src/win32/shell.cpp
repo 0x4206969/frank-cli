@@ -1,3 +1,4 @@
+#include "win32/process.hpp"
 #include "win32/files.hpp"
 #include "core/agent.hpp"
 
@@ -33,11 +34,6 @@ using Clock = steady_clock;
 void check(bool ok, const char* operation) {
     if (!ok) throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), operation);
 }
-
-struct Close {
-    void operator()(HANDLE h) const noexcept { CloseHandle(h); }
-};
-using Handle = std::unique_ptr<void, Close>;
 
 Handle handle(HANDLE value, const char* operation) {
     check(value && value != INVALID_HANDLE_VALUE, operation);
@@ -75,7 +71,7 @@ fs::path direct_root(const fs::path& wrapper) {
 
 // Keep the child independent of shell startup overrides and provider credentials.
 std::wstring environment(const fs::path& session, const fs::path& script, const std::wstring& key_env,
-                         const fs::path& root, const fs::path& project) {
+                         const fs::path& root, const fs::path& project, const std::string& mcp) {
     auto less = [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; };
     std::map<std::wstring, std::wstring, decltype(less)> vars;
     for (auto name : {L"APPDATA", L"FHWIN_WORKER", L"COMSPEC", L"HOMEDRIVE", L"HOMEPATH", L"INCLUDE", L"LIB", L"LIBPATH",
@@ -109,13 +105,14 @@ std::wstring environment(const fs::path& session, const fs::path& script, const 
         vars[L"PATH"] = (root / L"mingw64\\bin").native() + L";" + (root / L"usr\\bin").native() +
                         L";" + (fs::path(home) / L"bin").native() + L";" + get(L"PATH");
     }
-    if (!project.empty()) {
+    if (!project.empty() || !mcp.empty()) {
         std::wstring exe(32768,0);
         auto n = GetModuleFileNameW(nullptr,exe.data(),static_cast<DWORD>(exe.size()));
         check(n && n < exe.size(), "Finding history executable");
         exe.resize(n);
         vars[L"FHWIN_HISTORY_EXE"] = fs::path(exe).generic_wstring();
-        vars[L"FHWIN_HISTORY_PROJECT"] = project.generic_wstring();
+        if (!project.empty()) vars[L"FHWIN_HISTORY_PROJECT"] = project.generic_wstring();
+        if (!mcp.empty()) vars[L"FHWIN_MCP"] = widen(mcp);
         vars[L"FHWIN_HOME"] = session.parent_path().parent_path().generic_wstring();
     }
     vars[L"FREEHAND_SCRIPT"] = script.generic_wstring();
@@ -129,11 +126,12 @@ std::wstring environment(const fs::path& session, const fs::path& script, const 
     return block; // std::wstring's terminating NUL supplies the second NUL.
 }
 
-Handle write_script(const fs::path& script, std::string_view command, bool history) {
+Handle write_script(const fs::path& script, std::string_view command, bool history, bool mcp) {
     if (command.find('\0') != std::string_view::npos) throw std::invalid_argument("Bash command contains NUL");
     if (command.starts_with("\xEF\xBB\xBF")) command.remove_prefix(3);
     std::string lf;
     if (history) lf = "fh-history() { \"$FHWIN_HISTORY_EXE\" workspace \"$@\"; }\n";
+    if (mcp) lf += "freehand() { \"$FHWIN_HISTORY_EXE\" \"$@\"; }\n";
     lf.reserve(lf.size() + command.size());
     for (size_t i = 0; i < command.size(); ++i) {
         if (command[i] == '\r' && i + 1 < command.size() && command[i + 1] == '\n') continue;
@@ -178,37 +176,61 @@ void terminate(const Handle& job, const Handle& process) {
     }
 }
 
-Handle launch(const fs::path& bash, const fs::path& cwd, std::wstring env, HANDLE job, HANDLE out) {
-    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
-    auto in = handle(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                                 OPEN_EXISTING, 0, nullptr), "Opening NUL for Bash");
-    HANDLE io[]{in.get(), out};
+} // namespace
+
+// Standard Windows argv escaping, including spaces and trailing backslashes.
+std::wstring quote_argument(std::wstring_view value) {
+    std::wstring out = L"\"";
+    size_t slashes = 0;
+    for (auto c : value) {
+        if (c == L'\\') { ++slashes; continue; }
+        out.append(c == L'"' ? 2*slashes+1 : slashes, L'\\');
+        slashes = 0;
+        out += c;
+    }
+    out.append(2*slashes, L'\\');
+    return out + L'"';
+}
+Child launch_child(const fs::path& exe, std::wstring line, const fs::path& cwd, std::wstring env,
+                   HANDLE input, HANDLE output, HANDLE error) {
+    auto owner = new_job();
+    HANDLE job = owner.get();
+    HANDLE io[]{input, output, error};
     SIZE_T size = 0;
     InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
     std::vector<char> buffer(size);
     auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());
-    check(InitializeProcThreadAttributeList(list, 2, 0, &size), "Preparing Bash launch");
+    check(InitializeProcThreadAttributeList(list, 2, 0, &size), "Preparing child launch");
     std::unique_ptr<std::remove_pointer_t<decltype(list)>, decltype(&DeleteProcThreadAttributeList)>
         attributes(list, DeleteProcThreadAttributeList);
     // Attribute assignment happens before even the Git wrapper can spawn its first child.
     check(UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof(job), nullptr, nullptr),
-          "Assigning the Bash job");
-    check(UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, io, sizeof(io), nullptr, nullptr),
+          "Assigning the child job");
+    check(UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, io, error == output ? 2*sizeof(HANDLE) : sizeof(io), nullptr, nullptr),
           "Restricting inherited handles");
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof(si);
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdInput = in.get();
-    si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = out;
+    si.StartupInfo.hStdInput = input;
+    si.StartupInfo.hStdOutput = output;
+    si.StartupInfo.hStdError = error;
     si.lpAttributeList = list;
     PROCESS_INFORMATION pi{};
-    auto line = L"\"" + bash.native() + LR"(" --noprofile --norc -lc "source \"$FREEHAND_SCRIPT\"")";
-    check(CreateProcessW(bash.c_str(), line.data(), nullptr, nullptr, TRUE,
+    check(CreateProcessW(exe.empty() ? nullptr : exe.c_str(), line.data(), nullptr, nullptr, TRUE,
                          EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
                          env.data(), cwd.c_str(), &si.StartupInfo, &pi),
-          "Starting Git Bash in a Windows job");
+          "Starting process in a Windows job");
     CloseHandle(pi.hThread);
-    return Handle(pi.hProcess);
+    return {std::move(owner), Handle(pi.hProcess)};
+}
+
+namespace {
+Child launch(const fs::path& bash, const fs::path& cwd, std::wstring env, HANDLE out) {
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+    auto in = handle(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                                 OPEN_EXISTING, 0, nullptr), "Opening NUL for Bash");
+    auto line = L"\"" + bash.native() + LR"(" --noprofile --norc -lc "source \"$FREEHAND_SCRIPT\"")";
+    return launch_child(bash, std::move(line), cwd, std::move(env), in.get(), out, out);
 }
 
 std::string read_at(HANDLE file, LONGLONG offset, DWORD bytes) {
@@ -259,14 +281,15 @@ std::string preview(HANDLE file, const fs::path& path) {
 class BashShell final : public IShell {
     fs::path root_, bash_, cwd_, session_;
     bool history_;
+    std::string mcp_;
     std::wstring key_env_;
     std::vector<Handle> background_;
 
 public:
-    BashShell(fs::path bash, fs::path cwd, fs::path session, const std::string& key_env, bool direct, bool history)
+    BashShell(fs::path bash, fs::path cwd, fs::path session, const std::string& key_env, bool direct, bool history, std::string mcp)
         : root_(direct ? direct_root(bash) : fs::path{}),
           bash_(direct ? root_ / L"usr\\bin\\bash.exe" : std::move(bash)),
-          cwd_(std::move(cwd)), session_(std::move(session)), history_(history), key_env_(widen(key_env)) {}
+          cwd_(std::move(cwd)), session_(std::move(session)), history_(history), mcp_(std::move(mcp)), key_env_(widen(key_env)) {}
 
     std::string run(const std::string& command, int timeout_s, const fs::path& output,
                     std::stop_token stop, const Sink& emit, ShellStats* stats) override {
@@ -278,21 +301,20 @@ public:
         if (output.parent_path() != logs / "outputs") throw std::invalid_argument("Invalid Bash log path");
         for (const auto& dir : {session_, state, logs, output.parent_path()}) ensure_dir(dir);
         auto script = state / (unique_id() + ".sh");
-        auto env = environment(session_, script, key_env_, root_, history_ ? cwd_ : fs::path{});
+        auto env = environment(session_, script, key_env_, root_, history_ ? cwd_ : fs::path{}, mcp_);
         const auto tool_start = Clock::now();
-        auto source = write_script(script, command, history_);
+        auto source = write_script(script, command, history_, !mcp_.empty());
         SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
         constexpr DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
         auto out = handle(CreateFileW(output.c_str(), GENERIC_WRITE, share, &inherit, CREATE_NEW, 0, nullptr),
                           "Creating the Bash log");
         auto reader = handle(CreateFileW(output.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, 0, nullptr),
                              "Opening the Bash log");
-        auto job = new_job();
         auto cancel = handle(CreateEventW(nullptr, TRUE, FALSE, nullptr), "Creating a Bash cancellation event");
         std::stop_callback callback(stop, [&] { SetEvent(cancel.get()); });
         if (stop.stop_requested()) throw Cancelled{};
         const auto start = Clock::now();
-        auto process = launch(bash_, cwd_, std::move(env), job.get(), out.get());
+        auto [job, process] = launch(bash_, cwd_, std::move(env), out.get());
         out.reset();
         HANDLE events[]{cancel.get(), process.get()};
         const auto deadline = start + seconds(timeout_s);
@@ -371,7 +393,7 @@ fs::path find_bash(const fs::path& explicit_path) {
 }
 
 std::unique_ptr<IShell> make_shell(const fs::path& bash, const fs::path& cwd,
-                                  const fs::path& session, const std::string& key_env, bool direct, bool history) {
-    return std::make_unique<BashShell>(bash, cwd, session, key_env, direct, history);
+                                  const fs::path& session, const std::string& key_env, bool direct, bool history, std::string mcp) {
+    return std::make_unique<BashShell>(bash, cwd, session, key_env, direct, history, std::move(mcp));
 }
 } // namespace fh

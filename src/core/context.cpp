@@ -7,6 +7,13 @@
 #include <unordered_set>
 
 namespace fh {
+int64_t ContextPolicy::limit() const {
+    auto fixed = enabled ? threshold : 0;
+    if (!window) return fixed;
+    auto edge = std::max<int64_t>(1, window - reserve);
+    return fixed ? std::min(edge, fixed) : edge;
+}
+
 namespace {
 constexpr size_t keep_outputs = 8, minimum_bytes = 2048;
 constexpr auto summary_prefix = "[Compacted history — reference only, not a new task]\n";
@@ -253,7 +260,7 @@ void compact_context(ISessionStore& store, const Options& opts, IProvider& provi
     const auto& source = project ? native : items;
     compaction::Plan plan{};
     if (overflow) {
-        auto prepared = compaction::prepare(source);
+        auto prepared = compaction::prepare(source, opts.context.keep);
         if (!prepared) throw std::runtime_error("No safe cut before the recent context.");
         plan = std::move(*prepared);
     } else {

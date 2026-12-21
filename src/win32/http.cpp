@@ -133,7 +133,7 @@ Reply query_headers(HINTERNET request) {
 struct Client::Impl {
     Handle session, connection;
     std::wstring path, headers;
-    bool tls{}, get_json{};
+    bool tls{}, get_json{}, mcp{};
 };
 
 Client::Client(std::string api_base, std::string api_key, Operation op) : impl_(std::make_unique<Impl>()) {
@@ -142,7 +142,8 @@ Client::Client(std::string api_base, std::string api_key, Operation op) : impl_(
         api_base.find_first_of("\\?#@") != std::string::npos ||
         std::any_of(api_base.begin(), api_base.end(), [](unsigned char ch){ return ch <= 32 || ch == 127; }))
         throw ProviderError("error", "Invalid API base URL");
-    while (api_base.ends_with('/')) api_base.pop_back();
+    client.mcp = op == Operation::mcp;
+    while (!client.mcp && api_base.ends_with('/')) api_base.pop_back();
     bool model = op == Operation::responses || op == Operation::messages || op == Operation::chat;
     auto url = widen(api_base + (op == Operation::responses ? "/responses" : op == Operation::messages ?
         "/messages" : op == Operation::chat ? "/chat/completions" : ""));
@@ -158,7 +159,7 @@ Client::Client(std::string api_base, std::string api_key, Operation op) : impl_(
     bool loopback = host == L"127.0.0.1" || host == L"[::1]" || host == L"::1";
     if (!client.tls && !(loopback && parts.nScheme == INTERNET_SCHEME_HTTP))
         throw ProviderError("error", "Plain HTTP is allowed only on 127.0.0.1 or [::1]");
-    if (!client.tls && !model)
+    if (!client.tls && !model && !client.mcp)
         throw ProviderError("error", "Authentication requires HTTPS.");
     client.get_json = op == Operation::get_json;
     if (client.get_json) client.headers = L"Accept: application/json\r\n";
@@ -185,7 +186,7 @@ Client::Client(std::string api_base, std::string api_key, Operation op) : impl_(
 
 Client::~Client() = default;
 
-Reply Client::send(const std::string& body, std::stop_token stop, const Consumer& consume) {
+Reply Client::send(const std::string& body, std::stop_token stop, const Consumer& consume, const Json& headers) {
     if (stop.stop_requested()) throw Cancelled{};
     if (body.size() > MAXDWORD) throw ProviderError("error", "Provider request too large");
     auto& client = *impl_;
@@ -193,11 +194,30 @@ Reply Client::send(const std::string& body, std::stop_token stop, const Consumer
     std::array<char, 16384> bytes;
     Request request(client.connection.get(), client.path, client.tls, client.get_json);
     const auto size = static_cast<DWORD>(body.size());
-    request.wait(WinHttpSendRequest(request.get(), client.headers.c_str(), DWORD(-1),
+    std::wstring extra;
+    if (client.mcp) {
+        extra = client.headers;
+        for (auto& [key, val] : headers.items()) {
+            auto value = val.get<std::string>();
+            if (key.empty() || key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != key.npos ||
+                std::any_of(value.begin(), value.end(), [](unsigned char ch){ return ch < 32 || ch >= 127; }))
+                throw std::invalid_argument("Invalid MCP header.");
+            for (auto name : {"host", "connection", "transfer-encoding", "content-length", "content-type", "accept"})
+                if (!_stricmp(key.c_str(), name)) throw std::invalid_argument("Reserved MCP header.");
+            extra += widen(key + ": " + value + "\r\n");
+        }
+    }
+    request.wait(WinHttpSendRequest(request.get(), client.mcp ? extra.c_str() : client.headers.c_str(), DWORD(-1),
                                     size ? const_cast<char*>(body.data()) : nullptr, size, size, reinterpret_cast<DWORD_PTR>(&request)),
                  WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, stop);
     request.wait(WinHttpReceiveResponse(request.get(), nullptr), WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, stop);
     auto head = query_headers(request.get());
+    if (client.mcp) {
+        wchar_t raw[4096]{};
+        DWORD length = sizeof(raw);
+        if (WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_CUSTOM, L"Mcp-Session-Id", raw, &length, nullptr))
+            head.mcp_session = narrow(raw);
+    }
     while (!stop.stop_requested()) {
         // Reading a fixed block directly can stall small SSE events until it fills.
         auto available = request.wait(WinHttpQueryDataAvailable(request.get(), nullptr),

@@ -1,4 +1,5 @@
 #include "core/context.hpp"
+#include "core/compaction.hpp"
 #include "core/workspace.hpp"
 #include "core/timeline.hpp"
 #include "core/agent.hpp"
@@ -78,6 +79,20 @@ Json request_for(const Options& opts, const Json& history) {
     request["input"] = std::move(input);
     configure_request(request, opts);
     return request;
+}
+
+// Reuse measured input only while both the request shape and its history prefix match.
+std::string shape(const Options& o) {
+    return digest(Json::array({o.model, o.api, o.instructions, request_for(o, Json::array()).at("tools")}).dump());
+}
+size_t context_tokens(const Options& o, const Json& items, const Json& meta) {
+    auto usage = meta.value("compaction_usage", Json::object());
+    auto count = usage.value("count", size_t{});
+    if (count && count <= items.size() && usage.value("shape", "") == shape(o) &&
+        usage.value("prefix", "") == digest(Json(items.begin(), items.begin()+count).dump()))
+        return usage.at("tokens").get<size_t>() + compaction::estimate(Json(items.begin()+count, items.end()));
+    return compaction::estimate(o.instructions) + compaction::estimate(request_for(o, Json::array())["tools"])
+         + compaction::estimate(items);
 }
 
 struct Parsed {
@@ -227,7 +242,19 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
     timeline.turn = meta.value("turn", int64_t{}) + 1;
     timeline.begin("input");
     store.reconcile();
-    store.append(message("user", text));
+    auto input = message("user", text);
+    for (const auto& part : opts.attachments) input["content"].push_back(part);
+    store.append(input);
+    auto steer = [&] {
+        if (!opts.take_steering || stop.stop_requested()) return false;
+        auto incoming = opts.take_steering();
+        for (const auto& correction : incoming) {
+            store.append(message("user", correction));
+            if (emit) emit({{"type", "steer"}, {"text", correction}});
+        }
+        if (!incoming.empty()) store.checkpoint();
+        return !incoming.empty();
+    };
     meta["status"] = "running";
     unsigned empty = 0;
     bool retried_edit = false, recovering = false;
@@ -252,6 +279,24 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
             } catch (const Cancelled&) { return finish("interrupted", "Interrupted."); }
               catch (const std::runtime_error& e) { return finish("summary_failed", e.what()); }
         }
+        const auto limit = opts.context.limit();
+        if (limit && !retried_edit && !recovering && !meta.value("edit_pending", false) &&
+            context_tokens(opts, store.items(), meta) > static_cast<size_t>(limit) &&
+            compaction::prepare(store.items(), opts.context.keep)) {
+            try {
+                timeline.begin("threshold_compaction");
+                compact_context(store, opts, provider, stop, timeline, true);
+                recovering = true;
+                ++timeline.request;
+            } catch (const Cancelled&) { return finish("interrupted", "Interrupted."); }
+              catch (const std::runtime_error& e) {
+                timeline.end("skipped");
+                if (emit) emit({{"type", "compaction_skipped"}, {"message", e.what()}});
+            }
+            if (auto reason = meter.budget_stop(); !reason.empty()) return finish("stopped_max_cost", reason);
+        }
+        // Never feed corrections into a summary or separate tool calls from their results.
+        steer();
         Json response;
         Parsed parsed;
         bool displayed = false;
@@ -266,6 +311,9 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
             store.accepted();
             meter.account(response.value("usage", Json{}));
             parsed = inspect(response);
+            if (limit && meta.value("last_context_tokens", 0LL) > 0)
+                meta["compaction_usage"] = {{"tokens",meta.at("last_context_tokens")}, {"count",store.items().size()},
+                                            {"shape",shape(opts)}, {"prefix",digest(store.items().dump())}};
             timeline.end();
         } catch (const Cancelled&) {
             return finish("interrupted", "Interrupted.");
@@ -396,7 +444,8 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
                 update();
                 store.stage();
                 timeline.end();
-                if (emit) emit({{"type", "tool_end"}, {"call_id", call.at("call_id")}, {"result", result}});
+                bool failed = !launched || stats.failed || stats.timed_out || stats.exit_code != 0;
+                if (emit) emit({{"type", "tool_end"}, {"failed", failed}, {"call_id", call.at("call_id")}, {"result", result}});
             }
         } catch (const Cancelled&) {
             timeline.end("interrupted");
@@ -414,7 +463,7 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
         if (emit) emit({{"type", "meter"}, {"message", line}, {"turn", turn}, {"usage", response.value("usage", Json{})}});
         timeline.end();
         if (stop.stop_requested()) return finish("interrupted", "Interrupted.");
-        if (!incomplete && parsed.calls.empty()) return finish("done", parsed.reply);
+        if (!incomplete && parsed.calls.empty() && !(attempt < opts.max_turns && steer())) return finish("done", parsed.reply);
     }
     return finish("stopped_max_turns", "Turn limit reached.");
 }

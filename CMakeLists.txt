@@ -34,6 +34,8 @@ add_library(fhcore STATIC
     src/cli/identity.cpp
     src/cli/secret.cpp
     src/cli/settings.cpp
+    src/cli/mcp.cpp
+    src/cli/acp.cpp
     src/cli/runtime.cpp
     src/cli/terminal.cpp
     src/cli/timings.cpp
@@ -60,6 +62,7 @@ target_precompile_headers(fhcore PRIVATE <nlohmann/json.hpp>)
 add_executable(fhwin src/cli/main.cpp)
 target_link_libraries(fhwin PRIVATE fhcore)
 target_compile_definitions(fhwin PRIVATE FHWIN_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(fhcore PRIVATE FHWIN_VERSION="${PROJECT_VERSION}")
 
 include(CTest)
 if(BUILD_TESTING)
@@ -78,6 +81,8 @@ if(BUILD_TESTING)
   include(Catch)
   catch_discover_tests(fh_tests PROPERTIES TIMEOUT 60)
   find_program(NODE_EXE node REQUIRED)
+  add_test(NAME editor_integrations COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/integrations.mjs" "$<TARGET_FILE:fhwin>")
+  set_tests_properties(editor_integrations PROPERTIES TIMEOUT 65)
   add_test(NAME cli_end_to_end COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.mjs"
       "$<TARGET_FILE:fhwin>" "$<TARGET_FILE:ctrl_break>" "$<TARGET_FILE:login_console>")
   add_test(NAME local_updates COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/updates.ps1" "$<TARGET_FILE:fhwin>")

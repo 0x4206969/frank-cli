@@ -4,11 +4,41 @@
 #include <format>
 
 namespace fh::cli {
-fs::path project_instruction_file(const fs::path& cwd) {
-    for (auto file : {"AGENTS.md", "CLAUDE.md"}) {
-        if (fs::is_regular_file(cwd / file)) return cwd / file;
+namespace {
+std::vector<fs::path> instruction_files(const fs::path& home, const fs::path& cwd, bool trust) {
+    std::vector<fs::path> files;
+    if (fs::is_regular_file(home / "AGENTS.md")) files.push_back(home / "AGENTS.md");
+    if (!trust) return files;
+    // Include ancestors only within the nearest Git repository (including worktrees).
+    std::vector<fs::path> dirs;
+    for (auto dir = cwd;; dir = dir.parent_path()) {
+        dirs.push_back(dir);
+        if (fs::exists(dir / ".git")) break;
+        if (dir == dir.root_path()) { dirs.resize(1); break; }
     }
-    return {};
+    for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) {
+        for (auto name : {"AGENTS.md", "CLAUDE.md"}) {
+            auto file = *it / name;
+            if (!fs::is_regular_file(file) || fs::is_symlink(file)) continue;
+            if (file != home / "AGENTS.md") files.push_back(file);
+            break;
+        }
+    }
+    return files;
+}
+} // namespace
+
+std::string with_project_context(const fs::path& home, const fs::path& cwd, std::string task, bool trust) {
+    std::string context = "Working directory: " + utf8(cwd) + "\n";
+    size_t remaining = 160000;
+    for (auto& path : instruction_files(home,cwd,trust)) {
+        if (fs::file_size(path) > remaining) throw std::runtime_error("Combined instructions exceed 160 KB.");
+        auto contents = read_file(path);
+        if (contents.size() > remaining) throw std::runtime_error("Combined instructions exceed 160 KB.");
+        remaining -= contents.size();
+        context += "Project instructions from " + utf8(path) + ":\n" + contents + "\n";
+    }
+    return context + "\n" + task;
 }
 
 std::string describe_runtime(const Options& o, const Args& args, const fs::path& cwd) {
@@ -19,14 +49,16 @@ std::string describe_runtime(const Options& o, const Args& args, const fs::path&
     std::string prefix = "none (follow-up; prior context retained)";
     if (fresh) {
         prefix = "off";
-        if (!o.paper && !args.no_project_context) {
+        if (!o.paper && args.project_context) {
             prefix = "working directory";
-            if (trusted(args.home, cwd)) {
-                auto file = project_instruction_file(cwd);
-                if (!file.empty()) prefix += " + " + utf8(file.filename());
-            }
+            for (auto& file : instruction_files(args.home,cwd,trusted(args.home, cwd)))
+                prefix += " + " + utf8(file);
         }
     }
+    std::string summaries = "manual + overflow recovery";
+    if (o.control_window) summaries = "90% control";
+    else if (auto limit = o.context.limit())
+        summaries += std::format(" + {} above {} tokens (keep ~{})", o.context.enabled ? "automatic" : "fallback",limit,o.context.keep);
     return std::format("Runtime: {} | {} | {}\nSystem prompt: {}\n"
         "Transcript: {} | Tool: Git Bash{}{}\nFirst-message prefix: {}\n"
         "Workspace snapshots: {} | Summaries: {} | Meter: {}\n",
@@ -34,7 +66,7 @@ std::string describe_runtime(const Options& o, const Args& args, const fs::path&
         source, o.control_window ? "fixed" : o.paper ? "editable native array" : "editable items object",
         o.paper ? "" : " + description", o.control_window ? " + view_image" : "", prefix,
         !o.paper && !args.no_snapshots ? "before first command" : "off",
-        o.control_window ? "90% control" : "manual + overflow recovery",
+        summaries,
         o.control_window ? "host only" : "model-visible");
 }
 

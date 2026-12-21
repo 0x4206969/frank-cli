@@ -1,3 +1,4 @@
+#include "win32/process.hpp"
 #include "core/prompt.hpp"
 #include "cli/history.hpp"
 #include "cli/update.hpp"
@@ -32,19 +33,6 @@ Json legacy(const fs::path& dir) {
     return rows;
 }
 
-// Standard Windows argv escaping, including spaces and trailing backslashes.
-std::wstring quote(std::wstring_view value) {
-    std::wstring out = L"\"";
-    size_t slashes = 0;
-    for (auto c : value) {
-        if (c == L'\\') { ++slashes; continue; }
-        out.append(c == L'"' ? 2*slashes+1 : slashes, L'\\');
-        slashes = 0;
-        out += c;
-    }
-    out.append(2*slashes, L'\\');
-    return out + L'"';
-}
 } // namespace
 
 std::string excerpt(std::string text, size_t limit) {
@@ -92,13 +80,13 @@ void restart_host(const Args& a, const fs::path& cwd, std::string target, const 
         exe = local_path(fs::canonical(widen(target)));
         if (exe.filename() != L"fhwin.exe" || !fs::is_regular_file(exe)) throw std::invalid_argument("Specify a trusted fhwin.exe build.");
     }
-    std::wstring command = quote(exe.native()) + L" --home " + quote(a.home.native());
-    if (!session.empty()) command += L" --resume " + quote(widen(session));
+    std::wstring command = quote_argument(exe.native()) + L" --home " + quote_argument(a.home.native());
+    if (!session.empty()) command += L" --resume " + quote_argument(widen(session));
     else command += L" --new";
-    if (a.no_project_context) command += L" --no-project-context";
+    if (a.project_context) command += L" --project-context";
     if (a.no_snapshots) command += L" --no-snapshots";
     if (a.direct_bash) command += L" --direct-bash";
-    if (!a.bash.empty()) command += L" --bash " + quote(a.bash.native());
+    if (!a.bash.empty()) command += L" --bash " + quote_argument(a.bash.native());
     for (const auto& [key, val] : a.flags.items()) {
         std::string flag = key;
         if (key == "paper") { if (val == true) command += L" --paper"; continue; }
@@ -109,7 +97,7 @@ void restart_host(const Args& a, const fs::path& cwd, std::string target, const 
         else if (key == "bash_timeout_s") flag = "timeout";
         auto arg = val.is_string() ? val.get<std::string>() : val.dump();
         if (key == "prices") arg = arg.substr(1, arg.size()-2);
-        command += L" --" + widen(flag) + L" " + quote(widen(arg));
+        command += L" --" + widen(flag) + L" " + quote_argument(widen(arg));
     }
     // Never propagate --allow-host-exec, which authorizes only this invocation.
     std::unique_ptr<void,decltype(&CloseHandle)> event(nullptr,CloseHandle);
@@ -149,6 +137,8 @@ SessionInfo branch_session(const SessionInfo& parent, const fs::path& cwd, ISess
     auto now = unix_ms();
     if (!fs::create_directory(dir)) throw std::runtime_error("Session ID collision.");
     ensure_dir(dir / ".state"); ensure_dir(dir / "log"); ensure_dir(dir / "log/outputs");
+    auto bindings = parent.dir / ".state/mcp-names.json";
+    if (fs::exists(bindings)) atomic_write(dir / ".state/mcp-names.json",read_file(bindings));
     atomic_write(dir / "config.json", config);
     atomic_write(dir / "task.md", read_file(parent.dir / "task.md"));
     atomic_write(dir / "prompt.md", freehand_prompt(dir, saved.value("wire", "responses")));

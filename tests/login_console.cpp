@@ -35,10 +35,11 @@ bool type_keys(HANDLE input, std::wstring_view line) {
         && written == events.size();
 }
 
-bool press(HANDLE input, WORD key) {
+bool press(HANDLE input, WORD key, DWORD modifiers = 0) {
     INPUT_RECORD events[2]{};
     for (auto& event : events) {
         event.EventType = KEY_EVENT;
+        event.Event.KeyEvent.dwControlKeyState = modifiers;
         event.Event.KeyEvent.wVirtualKeyCode = key;
         event.Event.KeyEvent.wRepeatCount = 1;
     }
@@ -256,8 +257,10 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             while (!fs::exists("finishing-marker") && GetTickCount64()<deadline) Sleep(15);
             // Hold Bash open until two prompts have been queued. A slash command
             // must remain editable across both turns, even after pressing Enter.
-            if (!fs::exists("finishing-marker") || !type_line(input,L"queued one") || !in_dock(L"1 queued",1)) return 93;
-            if (!type_line(input,L"\033[200~queued\rtwo\033[201~") || !in_dock(L"2 queued",1)) return 95;
+            if (!fs::exists("finishing-marker") || !type_keys(input,L"queued one") || !press(input,VK_RETURN,LEFT_CTRL_PRESSED) || !in_dock(L"1 queued",1)) return 93;
+            if (!type_keys(input,L"\033[200~queued\rtwo\033[201~") || !press(input,VK_RETURN,LEFT_CTRL_PRESSED) || !in_dock(L"2 queued",1)) return 95;
+            if (!type_line(input,L"steer") || !in_dock(L"3 queued",1) || !press(input,VK_UP) ||
+                !in_dock(L"steer│") || !type_line(input,L" now") || !in_dock(L"3 queued",1)) return 97;
             if (!type_line(input,L"/branch") || !in_dock(L"/branch│")) return 96;
             std::ofstream("finish-turn") << "done";
             if (!expect(L"RECOVERED") || !expect(L"› queued one") || !expect(L"FIRST_ANSWER") ||
