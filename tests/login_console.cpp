@@ -164,13 +164,13 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
         return found;
     };
     // The footer is below the transcript writer's cursor during an active turn.
-    auto in_dock = [&](std::wstring_view value) {
+    auto in_dock = [&](std::wstring_view value, int above = 0) {
         auto until = GetTickCount64()+5000;
         do {
             CONSOLE_SCREEN_BUFFER_INFO info{};
             if (!GetConsoleScreenBufferInfo(output,&info)) return false;
             std::wstring row(info.dwSize.X,L' ');
-            if (ReadConsoleOutputCharacterW(output,row.data(),info.dwSize.X,{0,info.srWindow.Bottom},&written) &&
+            if (ReadConsoleOutputCharacterW(output,row.data(),info.dwSize.X,{0,static_cast<short>(info.srWindow.Bottom-above)},&written) &&
                 row.find(value) != row.npos) return true;
         } while (GetTickCount64() < until && WaitForSingleObject(child.get(),15) == WAIT_TIMEOUT);
         return false;
@@ -239,7 +239,8 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             // The test driver and its child are alone in this private console.
             if (!type_line(input,L"stall") || !expect(L"WAITING_STREAM")) return 84;
             if (!type_keys(input,L"\033[200~draft\rtesX\033[201~") || !press(input,VK_LEFT) ||
-                !press(input,VK_DELETE) || !type_keys(input,L"t\r") || !in_dock(L"draft↵test│")) return 85;
+                !press(input,VK_DELETE) || !type_keys(input,L"t") || !in_dock(L"draft↵test│") ||
+                !type_keys(input,L"\r") || !in_dock(L"1 queued",1)) return 85;
             if (!GenerateConsoleCtrlEvent(CTRL_C_EVENT,0) || !expect(L"Interrupted.")) return 86;
             if (!ready_prompt(L"Stopped in")) return 91;
             if (!ready_prompt(L"  test")) return 92;
@@ -253,9 +254,15 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_keys(input,L"e\r") || !in_dock(L"ctx ")) return 90;
             deadline = GetTickCount64()+5000;
             while (!fs::exists("finishing-marker") && GetTickCount64()<deadline) Sleep(15);
-            if (!fs::exists("finishing-marker") || !type_keys(input,L"/branch") || !in_dock(L"/branch│")) return 93;
+            // Hold Bash open until two prompts have been queued. A slash command
+            // must remain editable across both turns, even after pressing Enter.
+            if (!fs::exists("finishing-marker") || !type_line(input,L"queued one") || !in_dock(L"1 queued",1)) return 93;
+            if (!type_line(input,L"\033[200~queued\rtwo\033[201~") || !in_dock(L"2 queued",1)) return 95;
+            if (!type_line(input,L"/branch") || !in_dock(L"/branch│")) return 96;
             std::ofstream("finish-turn") << "done";
-            if (!expect(L"RECOVERED") || !ready_prompt(L"Done in") || !ready_prompt(L"› /branch")) return 94;
+            if (!expect(L"RECOVERED") || !expect(L"› queued one") || !expect(L"FIRST_ANSWER") ||
+                !expect(L"› queued") || !expect(L"  two") || !expect(L"SECOND_ANSWER") ||
+                !ready_prompt(L"Done in") || !ready_prompt(L"› /branch")) return 94;
             if (!type_keys(input,L"\r") || !expect(L"Branched to ")) return 41;
         }
         if (!type_line(input, L"/quit") || WaitForSingleObject(child.get(), 5000) != WAIT_OBJECT_0) return 24;

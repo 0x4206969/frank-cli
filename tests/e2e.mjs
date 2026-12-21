@@ -386,14 +386,23 @@ try {
     answer(call("interactive_stop", "echo ready > working-marker; sleep 40"));
     answer(call("interactive_finish", "echo ready > finishing-marker; until test -f finish-turn; do sleep 0.1; done"));
     answer(reply("RECOVERED"));
+    answer(reply("FIRST_ANSWER"));
+    answer(reply("SECOND_ANSWER"));
     const driver = spawn(path.resolve(process.argv[4]), [exe, base], {
       cwd: project, windowsHide: true, stdio: "inherit"
     });
     const [exit] = await once(driver, "close");
     assert.equal(exit, 0, "Interactive preference test failed");
-    assert.equal(requests.length - beforeConsole, 10, "Drafts must not trigger extra requests");
+    assert.equal(requests.length - beforeConsole, 12, "Only submitted prompts should trigger requests");
     const consoleTurns = requests.slice(beforeConsole, beforeConsole + 6);
-    const recovered = requests.at(-1).input;
+    const recovered = requests.at(-3).input;
+    for (const [offset, priorReply, prompt] of [[-2, "RECOVERED", "queued one"], [-1, "FIRST_ANSWER", "queued\ntwo"]]) {
+      const input = requests.at(offset).input.filter(item => ["assistant", "user"].includes(item.role));
+      assert.equal(input.at(-2).role, "assistant");
+      assert.equal(input.at(-2).content[0].text, priorReply);
+      assert.equal(input.at(-1).role, "user");
+      assert.equal(input.at(-1).content[0].text, prompt);
+    }
     assert.deepEqual(recovered.filter(item => item.role === "user").slice(-3).map(item => item.content[0].text),
       ["stall", "draft\ntest!", "next"]);
     assert.equal(recovered.filter(item => item.type === "function_call_output" &&

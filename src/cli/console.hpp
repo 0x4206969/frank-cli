@@ -1,5 +1,6 @@
 #pragma once
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <functional>
 #include <cstdint>
@@ -34,7 +35,8 @@ class Footer {
     int row_ = -1, bottom_ = -1, width_ = 0;
     unsigned frame_ = 0;
     std::chrono::steady_clock::time_point started_;
-    bool busy_ = false;
+    size_t queued_ = 0;
+    bool busy_ = false, command_ = false;
     std::jthread worker_;
     void paint(bool force = false);
     void erase();
@@ -43,7 +45,7 @@ public:
     ~Footer();
     void show(const PromptStatus& status, const std::string& label, bool busy = false);
     [[nodiscard]] std::unique_lock<std::mutex> before_text(std::string_view text);
-    void preview(std::wstring_view text, size_t cursor);
+    void preview(std::wstring_view text, size_t cursor, size_t queued);
     void hide();
 };
 
@@ -73,11 +75,12 @@ public:
 
 class Editor {
     std::vector<std::wstring> history_;
+    std::deque<std::wstring> queue_;
     std::wstring pending_;
     size_t caret_ = 0;
 public:
     void while_working(Footer& footer, std::stop_source cancel, const std::function<void()>& work);
     void recall(std::vector<std::wstring> history) { history_ = std::move(history); }
-    std::string read(std::stop_token stop, const ConsoleStyle& style, const PromptStatus& status);
+    std::string read(std::stop_token stop, const ConsoleStyle& style, const PromptStatus& status, bool advance);
 };
 } // namespace fh::cli

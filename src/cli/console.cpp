@@ -273,8 +273,13 @@ size_t next(std::wstring_view text, size_t i) {
     if (i+1 < text.size() && IS_HIGH_SURROGATE(text[i]) && IS_LOW_SURROGATE(text[i+1])) ++i;
     return i+1;
 }
-// Both the idle composer and the live draft edit the same way. Only the
-// idle composer may interpret Enter as a submission or run a command.
+// Match the command dispatcher's handling of leading spaces and tabs.
+bool command_draft(std::wstring_view text) {
+    auto first = text.find_first_not_of(L" \t");
+    return first != text.npos && text[first] == L'/';
+}
+
+// Both the idle composer and the live draft edit the same way.
 bool edit_key(const KEY_EVENT_RECORD& key, std::wstring& text, size_t& cursor) {
     auto ch = key.uChar.UnicodeChar;
     if (ch == 22 || (key.wVirtualKeyCode == VK_INSERT && (key.dwControlKeyState & SHIFT_PRESSED))) {
@@ -524,8 +529,10 @@ void Footer::paint(bool force) {
         auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now()-started_);
         activity.add(L"",std::format(L" {} {:.1f}s  ",L"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[frame_++ % 10],elapsed.count()));
     } else activity.add(L"",L" · ");
-    std::wstring_view hint = !preview_.empty() && w >= 60
-        ? L"Enter after turn · Ctrl+C stop" : L"Ctrl+C stop";
+    if (queued_) activity.add(L"",std::format(L"{} queued  ",queued_));
+    std::wstring_view hint = L"Ctrl+C stop";
+    if (!preview_.empty() && w >= 60)
+        hint = command_ ? L"Enter when idle · Ctrl+C stop" : L"Enter queue · Ctrl+C stop";
     activity.clipped(L"",label_,w >= 36 ? width(hint)+2 : 0);
     activity.right(L"",hint);
     line(0,activity.data);
@@ -545,10 +552,12 @@ void Footer::hide() {
     busy_ = false;
     wake_.notify_one();
 }
-void Footer::preview(std::wstring_view text, size_t cursor) {
+void Footer::preview(std::wstring_view text, size_t cursor, size_t queued) {
     // Bound the preview cost even for a large paste. The real console cursor
     // stays with the streaming writer; draw a separate caret in the dock.
     std::lock_guard lock(mutex_);
+    queued_ = queued;
+    command_ = command_draft(text);
     preview_.clear();
     if (!text.empty()) {
         preview_ = L"› ";
@@ -600,8 +609,9 @@ void Editor::while_working(Footer& footer, std::stop_source cancel, const std::f
     BracketedPaste bracketed;
     struct Clear {
         Footer& footer;
-        ~Clear() { footer.preview({},0); }
+        ~Clear() { footer.preview({},0,0); }
     } clear{footer};
+    if (!pending_.empty() || !queue_.empty()) footer.preview(pending_,caret_,queue_.size());
     std::unique_ptr<void,decltype(&CloseHandle)> wake(CreateEventW(nullptr,TRUE,FALSE,nullptr),CloseHandle);
     if (!wake) throw std::runtime_error("Cannot create console input event.");
     std::jthread reader([&](std::stop_token done) {
@@ -622,23 +632,47 @@ void Editor::while_working(Footer& footer, std::stop_source cancel, const std::f
             }
             try {
                 if (!insert_paste(input,key,{},pending_,caret_)) {
-                    if (ch == L'\n' || (key.wVirtualKeyCode == VK_RETURN && (key.dwControlKeyState & SHIFT_PRESSED))) {
-                        pending_.insert(caret_++,1,L'\n');
+                    if (key.wVirtualKeyCode == VK_RETURN || ch == L'\r' || ch == L'\n') {
+                        if ((key.dwControlKeyState & SHIFT_PRESSED) || ch == L'\n') {
+                            pending_.insert(caret_++,1,L'\n');
+                        } else {
+                            if (pending_.find_first_not_of(L" \t\n") == pending_.npos || command_draft(pending_)) continue;
+                            queue_.push_back(std::exchange(pending_,{}));
+                            caret_ = 0;
+                        }
                     } else if (!edit_key(key,pending_,caret_)) continue;
                 }
-                footer.preview(pending_,caret_);
+                footer.preview(pending_,caret_,queue_.size());
             } catch (const Cancelled&) { break; }
         }
     });
     work();
 }
 
-std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const PromptStatus& status) {
+std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const PromptStatus& status, bool advance) {
     const auto& p = style.palette();
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     std::wstring text, draft, prefix;
-    text.swap(pending_);
-    size_t cursor = std::exchange(caret_,0), index = history_.size(), completion = 0, selected = 0;
+    const bool queued = advance && !queue_.empty();
+    const bool review = !advance && !queue_.empty();
+    if (queued) {
+        text = std::move(queue_.front());
+        queue_.pop_front();
+    } else if (review) {
+        // Never start more work after a stop or failure. Restore unsent text
+        // for review, keeping the caret in any draft typed after queuing.
+        for (const auto& item : queue_) {
+            if (!text.empty()) text += L"\n\n";
+            text += item;
+        }
+        queue_.clear();
+        if (!pending_.empty()) text += L"\n\n";
+        caret_ += text.size();
+        text += pending_;
+        pending_.clear();
+    } else text.swap(pending_);
+    size_t cursor = queued ? text.size() : std::exchange(caret_,0);
+    size_t index = history_.size(), completion = 0, selected = 0;
     Matches matches, cycle;
     bool menuVisible = false;
     DraftLayout layout;
@@ -649,7 +683,8 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
     int anchor = -1, bottom = -1, firstRow = -1;
     int lastWidth = 0, lastHeight = 0, lastBufferWidth = 0, lastBufferHeight = 0;
     std::wstring marker, lastFrame;
-    const auto outcome = L" " + widen(status.outcome);
+    auto outcome = L" " + widen(status.outcome);
+    if (review) outcome += L" · Review unsent prompts";
     auto move = [](int x, int y) { SetConsoleCursorPosition(output(), {static_cast<short>(x),static_cast<short>(y)}); };
     // Resizing ConPTY rewraps the *old* frame (including menu and hints),
     // and may scroll it up before the first resize notification arrives.
@@ -846,6 +881,15 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         caretX = std::min({2+layout.column,w,int(info.dwSize.X)-1});
         move(caretX,inputY);
     };
+    auto submit = [&] {
+        draw(true);
+        if (!text.starts_with(L'/') && (history_.empty() || history_.back() != text)) {
+            if (history_.size() >= 100) history_.erase(history_.begin());
+            history_.push_back(text);
+        }
+        return narrow(text);
+    };
+    if (queued && !stop.stop_requested()) return submit();
     BracketedPaste bracketed;
     draw(false);
     while (!stop.stop_requested()) {
@@ -902,12 +946,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
                 if (menuVisible && matches[selected]->name != text) {
                     complete(); continue;
                 }
-                draw(true);
-                if (!text.starts_with(L'/') && (history_.empty() || history_.back() != text)) {
-                    if (history_.size() >= 100) history_.erase(history_.begin());
-                    history_.push_back(text);
-                }
-                return narrow(text);
+                return submit();
             }
         } else if (key.wVirtualKeyCode == VK_TAB) {
             complete(); continue;

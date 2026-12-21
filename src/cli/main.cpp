@@ -341,6 +341,7 @@ constexpr auto commands = R"(  /model [ID]           Choose a model; /model defa
   /login  /logout  /trust  /status  /help  /quit
   /: search commands by name or purpose   Esc: undo a completion
   Shift+Enter or Ctrl+J: newline   Tab: complete   Esc: close menu or clear draft
+  While working: Enter queues a follow-up   Ctrl+C stops and restores unsent text
   Up/Down: move between lines; browse history at the first or last line
 )";
 
@@ -588,6 +589,7 @@ int run(Args& a, std::string& id) {
             else if (m.value("cost_known",false)) prompt.usage += std::format(" · ${:.4f}",m.value("cost_usd",0.0));
         }
     };
+    bool advance_queue = false;
     auto read_prompt = [&] {
         branch = branch_label();
         auto display = store ? DisplaySettings{cfg.opts.model, cfg.opts.thinking, cfg.opts.chatgpt} : display_settings(a);
@@ -601,7 +603,8 @@ int run(Args& a, std::string& id) {
         prompt.usage.clear();
         prompt.followup = store || resuming;
         update_usage();
-        auto task = editor.read(interrupts.token(),style,prompt);
+        auto task = editor.read(interrupts.token(),style,prompt,advance_queue);
+        advance_queue = false;
         prompt.outcome = "● Ready";
         prompt.failed = false;
         return task;
@@ -964,6 +967,7 @@ int run(Args& a, std::string& id) {
                                 store ? *provider : *summary_provider, interrupts.token(), emit);
                         });
                         footer.hide();
+                        advance_queue = !interrupts.token().stop_requested();
                         write("Summary installed. Two recent requests retained. /context history lists backups.\n");
                     }
                     footer.hide();
@@ -1164,6 +1168,7 @@ int run(Args& a, std::string& id) {
                 }
             }
             if (!a.interactive) return result.exit_code();
+            advance_queue = !result.exit_code() && !interrupts.token().stop_requested();
             interrupts.rearm();
         } catch (const Cancelled&) {
             footer.hide();
