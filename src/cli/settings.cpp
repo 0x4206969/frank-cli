@@ -264,10 +264,11 @@ DisplaySettings display_settings(const Args& a) {
                      values.value("api_key_env", "OPENAI_API_KEY") == "OPENAI_API_KEY";
     auto info = use_login ? login_info(a.home) : Login{};
     bool plan = info.mode == "chatgpt";
-    return {values.value("model", plan ? info.model : std::string("gpt-5.4")), values.value("thinking", values.value("paper", false) ? "high" : "default"), plan};
+    return {values.value("model", plan ? info.model : std::string("gpt-5.4")), values.value("thinking", "high"), plan};
 }
 
 Config settings(const Args& a, const fs::path& dir, bool resume) {
+    const auto started = Clock::now();
     Config cfg;
     auto values = effective_settings(a);
     cfg.base = values.at("api_base").get<std::string>();
@@ -308,6 +309,7 @@ Config settings(const Args& a, const fs::path& dir, bool resume) {
     auto& o = cfg.opts;
     o.interactive = a.interactive;
     o.paper = values.value("paper", false);
+    if (o.paper && !o.interactive && !resume) o.paper_start = started;
     o.api = api;
     if (values.contains("control_window")) {
         if (!o.paper || o.interactive || o.chatgpt || api != "responses" || resume)
@@ -318,7 +320,7 @@ Config settings(const Args& a, const fs::path& dir, bool resume) {
         throw std::invalid_argument("Use --paper and --model with non-Responses endpoints.");
     o.model = values.value("model", "gpt-5.4");
     if (o.model.empty()) throw std::invalid_argument("A model name is required.");
-    o.thinking = values.value("thinking", o.paper ? "high" : "default");
+    o.thinking = values.value("thinking", "high");
     if (!valid_thinking(o.thinking)) throw std::invalid_argument("Invalid thinking effort.");
     o.session = dir;
     if (!resume) o.instructions = o.control_window ? std::string(fixed_control_prompt()) : freehand_prompt(dir, api);
@@ -338,12 +340,8 @@ Config settings(const Args& a, const fs::path& dir, bool resume) {
         o.prices = Prices{2.50, 0.25, 15.0, 2.50};
         o.long_prices = Prices{5.00, 0.50, 22.50, 5.00};
     }
-    if (o.paper && !o.chatgpt && !o.prices) {
-        // Paper estimates, not a provider billing guarantee (Appendix C).
-        if (o.model == "gpt-6-astra") o.prices = Prices{10, 1, 50, 10};
-        if (o.model == "claude-opus-5-5") o.prices = Prices{4, 0.2, 20, 5};
-        if (o.model == "gemini-4-carbon") o.prices = Prices{4, 0.2, 20, 4};
-    }
+    // A custom gateway outside the paper profile may have negotiated rates.
+    if (o.paper || openai) apply_model_prices(o);
     if (values.contains("max_cost_usd")) {
         const auto& limit = values.at("max_cost_usd");
         if (!limit.is_number() || limit <= 0) throw std::invalid_argument("Expected a positive cost limit.");
@@ -372,9 +370,15 @@ void create_session(const Config& cfg, const fs::path& cwd, std::string_view tas
     Json config = {{"schema", 1}, {"provider", o.api == "responses" ? "openai-responses" : o.api}, {"model", o.model},
                    {"api_base", cfg.base}, {"api_key_env", cfg.key_env}, {"max_turns", o.max_turns},
                    {"bash_timeout_s", o.timeout_s}, {"thinking", o.thinking}};
-    if (o.paper) { config["wire"] = o.api; config["paper"] = true; }
+    if (o.paper) {
+        config["wire"] = o.api;
+        config["paper"] = true;
+        config["stream"] = o.chatgpt;
+        config["prompt_cache_key"] = false;
+    }
     if (o.control_window) config["control_window"] = o.control_window;
-    if (o.long_prices) config["price_schedule"] = "openai-gpt-5.4-standard-2026-12-20";
+    if (o.long_prices) config["price_schedule"] = o.model == "gpt-5.4" ?
+        "openai-gpt-5.4-standard-2026-12-20" : "freehand-" + base_model(o.model) + "-200c7d9586";
     else if (o.prices) config["prices"] = {o.prices->input, o.prices->cached, o.prices->output, o.prices->write};
     if (o.max_cost) config["max_cost_usd"] = *o.max_cost;
     if (o.chatgpt) config["profile"] = cfg.profile;

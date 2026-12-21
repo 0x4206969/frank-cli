@@ -1,9 +1,19 @@
 #include "core/timeline.hpp"
 #include "win32/files.hpp"
+#include <cmath>
 
 namespace fh {
-Timeline::Timeline(const Sink& emit)
-    : emit_(emit), id_(unique_id()), epoch_ms_(unix_ms()), origin_(Clock::now()) {}
+Timeline::Timeline(const Sink& emit, Json* paper_meta, Clock::time_point origin)
+    : emit_(emit), paper_meta_(paper_meta), id_(unique_id()), epoch_ms_(unix_ms()), origin_(origin) {
+    epoch_ms_ -= offset() / 1000;
+    if (paper_meta_) {
+        paper_meta_->emplace("t0", static_cast<double>(epoch_ms_) / 1000);
+        paper_meta_->emplace("model_calls", 0);
+        paper_meta_->emplace("model_latency_s", 0.0);
+        paper_meta_->emplace("throttle_waits", 0);
+        paper_meta_->emplace("throttle_wait_s", 0.0);
+    }
+}
 
 Timeline::~Timeline() {
     // Do not hide the original exception if a storage or output operation fails.
@@ -26,7 +36,7 @@ Json Timeline::respond(IProvider& provider, const Json& body, std::stop_token st
     unsigned wire = 1;
     auto start_request = [&] { begin("provider", {{"attempt", wire}}); };
     start_request();
-    return provider.respond(body, stop, [&](const Json& event) {
+    auto response = provider.respond(body, stop, [&](const Json& event) {
         const auto& type = event.at("type");
         if (type == "provider_first_byte") { mark("first_byte_us"); return; }
         if (type == "text" && event.at("text") != "") mark("first_text_us");
@@ -43,11 +53,14 @@ Json Timeline::respond(IProvider& provider, const Json& body, std::stop_token st
         }
         if (emit) emit(event);
     });
+    end();
+    return response;
 }
 
 void Timeline::shell_result(const ShellStats& stats) {
     if (stats.process_us >= 0) {
         phase_["process_us"] = stats.process_us;
+        if (stats.tool_us >= 0) phase_["tool_us"] = stats.tool_us;
         if (!stats.failed && !stats.timed_out) phase_["exit_code"] = stats.exit_code;
     }
     end(stats.failed ? "error" : stats.timed_out ? "timeout" : stats.exit_code ? "nonzero" : "ok");
@@ -68,12 +81,31 @@ void Timeline::end(std::string_view status) {
     if (event.contains("first_text_us"))
         event["after_first_text_us"] = duration - event.at("first_text_us").get<int64_t>();
     const auto& action = event.at("action").get_ref<const std::string&>();
-    if (action == "provider") provider_ += duration;
+    if (action == "provider") {
+        provider_ += duration;
+        // Microsoft Agent.account rounds the running total after each successful call.
+        // Keep the unrounded interval for every attempt, including failures, in the trace.
+        if (paper_meta_ && status == "ok") {
+            auto& m = *paper_meta_;
+            m["model_calls"] = m.value("model_calls", 0LL) + 1;
+            const double seconds = m.value("model_latency_s", 0.0) + static_cast<double>(duration) / 1e6;
+            m["model_latency_s"] = std::nearbyint(seconds * 10) / 10;
+        }
+    }
     if (action == "bash") bash_ += duration;
     if (action == "backoff") {
         backoff_ += duration;
         auto code = event.value("http_status", 0);
-        if (code == 429 || (code >= 500 && code < 600)) excluded_ += duration;
+        if (code == 429 || (code >= 500 && code < 600)) {
+            excluded_ += duration;
+            // Agent._backoff records requested sleep, not timer overshoot. Appendix H
+            // diagnostics also retain the actual measured interval in upstream_backoff_us.
+            if (paper_meta_ && status == "ok") {
+                auto& m = *paper_meta_;
+                m["throttle_waits"] = m.value("throttle_waits", 0LL) + 1;
+                m["throttle_wait_s"] = m.value("throttle_wait_s", 0.0) + event.at("planned_ms").get<double>() / 1000;
+            }
+        }
     }
     if (duration >= longest_) {
         longest_ = duration;

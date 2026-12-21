@@ -51,7 +51,7 @@ std::string memory_command(const fs::path& home, const fs::path& cwd, const std:
         std::string text = "Project memory (local notes)\n";
         for (auto& note : notes) text += note.at("id").get<std::string>() + (note.value("pinned",false) ? " * " : "   ") +
             excerpt(note.at("text"),600) + "\n";
-        return text + "/memory save TEXT | edit ID TEXT | pin ID | unpin ID | forget ID | search WORDS | auto notes|history|off\n";
+        return text + "/memory save TEXT | edit ID TEXT | pin ID | unpin ID | forget ID | search WORDS\n";
     }
     auto space = rest.find(' ');
     auto id = rest.substr(0,space);

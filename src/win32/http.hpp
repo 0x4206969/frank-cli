@@ -1,12 +1,13 @@
 #pragma once
 
 #include "fh.hpp"
+#include <optional>
 
 namespace fh::http {
 
 struct Reply {
     unsigned status{};
-    unsigned retry_after_s{};
+    std::optional<unsigned> retry_after_ms;
     bool json{};
 };
 

@@ -20,15 +20,22 @@ void print(std::wstring_view text) {
     DWORD n;
     WriteConsoleW(output(), text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
 }
+void clear_rows(int y, int end, const CONSOLE_SCREEN_BUFFER_INFO& info) {
+    if (y < 0 || y > end || y >= info.dwSize.Y) return;
+    DWORD written;
+    COORD start{0,static_cast<short>(y)};
+    DWORD count = (std::min(end+1, int(info.dwSize.Y))-y) * DWORD(info.dwSize.X);
+    FillConsoleOutputCharacterW(output(),L' ',count,start,&written);
+    FillConsoleOutputAttribute(output(),info.wAttributes,count,start,&written);
+}
 struct Command { std::wstring_view name, hint; };
 constexpr Command commands[] = {
     {L"/help", L"All commands"}, {L"/diff", L"Inspect changed lines"},
     {L"/tools", L"Toggle tool output · /tools last"}, {L"/model", L"Select a model"},
     {L"/thinking", L"Set reasoning effort"}, {L"/context", L"Working context"},
-    {L"/verbosity", L"Final answer detail"},
     {L"/history", L"Saved exchanges"}, {L"/handoff", L"Prepare a handoff"},
     {L"/restart", L"Restart FreeHand"}, {L"/update", L"Manage local builds"},
-    {L"/improve", L"Work on FreeHand"}, {L"/memory", L"Project notes"},
+    {L"/memory", L"Project notes"},
     {L"/browse", L"Browse the conversation"}, {L"/theme", L"Terminal colors"},
     {L"/resume", L"Continue a session"}, {L"/sessions", L"List sessions"},
     {L"/login", L"Sign in"}, {L"/logout", L"Sign out"}, {L"/new", L"New session"},
@@ -132,6 +139,32 @@ struct Row {
         print(data);
     }
 };
+void metadata(Row& meta, const PromptStatus& status, const Palette& p) {
+    int w = meta.left;
+    // The threshold is user-configured, not the model's context limit.
+    std::wstring context;
+    if (w >= 23) context = std::format(L"ctx {}",status.context);
+    auto extra = [&](const std::wstring& part) {
+        if (!context.empty() && width(context)+width(part)+2 <= w/2) context += part;
+    };
+    if (!status.usage.empty()) extra(L" · " + widen(status.usage));
+    int reserve = context.empty() ? 0 : width(context)+2;
+    // Never strand a separator or silently present a clipped name as complete.
+    auto field = [&](const wchar_t* ink, std::wstring_view prefix, const std::string& value) {
+        if (value.empty()) return;
+        int room = meta.left-reserve-width(prefix);
+        auto name = widen(value);
+        if (room < 4 && width(name) > room) return;
+        meta.add(ink,prefix);
+        meta.clipped(ink,name,reserve);
+    };
+    field(p.text,L" ",status.model);
+    field(p.muted,L"  ",status.effort);
+    if (w > 55) field(p.muted,L"  ·  ",status.project);
+    field(p.muted,L"  ⎇ ",status.branch);
+    field(p.muted,L"  ",status.mode);
+    meta.right(p.muted,context);
+}
 std::wstring paste() {
     if (!OpenClipboard(nullptr)) return {};
     struct Close { ~Close() { CloseClipboard(); } } close;
@@ -217,6 +250,16 @@ const wchar_t* titanium_ink(Ink ink) {
 }
 
 void ConsoleStyle::header(const std::string& project, std::string_view version, std::string_view connection) const {
+    // Start the interactive UI at the top of a clean viewport. Do not send
+    // erase-scrollback (3J) or change the project's saved conversation.
+    if (vt_) print(L"\033[2J\033[H");
+    else {
+        CONSOLE_SCREEN_BUFFER_INFO info{};
+        if (GetConsoleScreenBufferInfo(output(),&info)) {
+            clear_rows(info.srWindow.Top,info.srWindow.Bottom,info);
+            SetConsoleCursorPosition(output(),{0,info.srWindow.Top});
+        }
+    }
     const auto& p = palette();
     int w = columns();
     Row title(styled(),w);
@@ -304,66 +347,109 @@ void ConsoleStyle::changes(const Workspace& workspace) const {
 Footer::Footer(bool enabled, bool color) : enabled_(enabled), color_(color) {
     if (enabled) worker_ = std::jthread([this](std::stop_token stop) {
         std::unique_lock lock(mutex_);
-        // No animation timer while the user is editing or reviewing output.
-        while (wake_.wait(lock,stop,[&] { return busy_; })) {
-            wake_.wait_for(lock,stop,std::chrono::milliseconds(100),[&] { return !busy_; });
+        // Sleep while the editor owns the dock. A non-animated stream only
+        // needs a repaint if the viewport changes between deltas.
+        while (wake_.wait(lock,stop,[&] { return row_ >= 0; })) {
+            wake_.wait_for(lock,stop,std::chrono::milliseconds(100),[&] { return row_ < 0; });
             if (stop.stop_requested()) break;
-            if (busy_ && row_ >= 0) paint(false);
+            if (row_ >= 0) paint();
         }
     });
 }
 Footer::~Footer() { hide(); }
 
-void Footer::paint(bool clear) {
+void Footer::erase() {
+    if (row_ < 0) return;
     CONSOLE_SCREEN_BUFFER_INFO info{};
-    if (!GetConsoleScreenBufferInfo(output(), &info)) return;
-    // The reserved row follows the writer's cursor through reflow. An
-    // absolute pre-resize coordinate could overwrite a streamed reply.
-    if (info.dwCursorPosition.Y >= info.dwSize.Y-1) return;
-    row_ = static_cast<short>(info.dwCursorPosition.Y + 1);
-    short length = info.dwSize.X;
-    if (length <= 0) return;
-    WORD attr = info.wAttributes;
-    if (color_ && !clear && (attr & 0x00F0) == 0) attr |= FOREGROUND_INTENSITY;
-    std::vector<CHAR_INFO> cells(length, CHAR_INFO{{L' '}, attr});
-    if (!clear) {
-        if (busy_) cells[0].Char.UnicodeChar = L"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[frame_++ % 10];
-        auto label = label_;
-        if (busy_) {
-            auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started_);
-            label = std::format(L"{:.1f}s  {}", elapsed.count(), label_);
-        }
-        for (size_t i = 0; i < label.size() && i+2 < cells.size(); ++i)
-            if (label[i] >= L' ') cells[i+2].Char.UnicodeChar = label[i];
+    if (GetConsoleScreenBufferInfo(output(),&info)) {
+        // After ConPTY reflow the old footer can span several lines. Only
+        // the transient area strictly below the writer is ours to erase.
+        int first = info.dwCursorPosition.Y+1;
+        if (width_ == info.dwSize.X) first = std::max(first,row_);
+        clear_rows(first,bottom_,info);
     }
-    SMALL_RECT rect{0, row_, static_cast<short>(length-1), row_};
-    WriteConsoleOutputW(output(), cells.data(), {length, 1}, {0,0}, &rect);
+    row_ = bottom_ = -1;
+}
+
+void Footer::paint(bool force) {
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (!GetConsoleScreenBufferInfo(output(),&info)) return;
+    int h = info.srWindow.Bottom-info.srWindow.Top+1;
+    if (h < 2 || info.dwCursorPosition.Y > info.srWindow.Bottom || info.dwCursorPosition.Y < info.srWindow.Top) return;
+    int rows = h >= 3 ? 2 : 1;
+    int w = info.srWindow.Right-info.srWindow.Left+1;
+    int top = info.srWindow.Bottom-rows+1;
+    bool moved = row_ != top || bottom_ != info.srWindow.Bottom || width_ != info.dwSize.X;
+    if (!force && !busy_ && !moved) return;
+    if (moved) erase();
+    // Reserve room only when output reaches the dock. Moving the cursor
+    // back after scrolling lets the next token continue on the same line.
+    if (info.dwCursorPosition.Y >= top) {
+        int scroll = info.dwCursorPosition.Y-top+1;
+        short x = info.dwCursorPosition.X;
+        SetConsoleCursorPosition(output(),{0,info.srWindow.Bottom});
+        print(std::wstring(scroll,L'\n'));
+        if (!GetConsoleScreenBufferInfo(output(),&info)) return;
+        top = info.srWindow.Bottom-rows+1;
+        if (top <= 0) return;
+        SetConsoleCursorPosition(output(),{x,static_cast<short>(top-1)});
+    }
+    row_ = top; bottom_ = info.srWindow.Bottom; width_ = info.dwSize.X;
+    WORD attr = info.wAttributes;
+    std::vector<CHAR_INFO> cells(w*rows,CHAR_INFO{{L' '},attr});
+    auto line = [&](int row, const std::wstring& text) {
+        for (size_t i = 0; i < text.size() && i < static_cast<size_t>(w); ++i) {
+            auto& cell = cells[row*w+i];
+            cell.Char.UnicodeChar = text[i];
+            if (color_ && !row && !(attr & 0xF0)) cell.Attributes |= FOREGROUND_INTENSITY;
+        }
+    };
+    Row activity(false,w-1);
+    if (busy_) {
+        auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now()-started_);
+        activity.add(L"",std::format(L" {} {:.1f}s  ",L"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[frame_++ % 10],elapsed.count()));
+    } else activity.add(L"",L" · ");
+    activity.clipped(L"",label_);
+    line(0,activity.data);
+    if (rows == 2) {
+        Row meta(false,w-1);
+        metadata(meta,status_,titanium);
+        line(1,meta.data);
+    }
+    SMALL_RECT rect{0,static_cast<short>(top),static_cast<short>(w-1),info.srWindow.Bottom};
+    WriteConsoleOutputW(output(),cells.data(),{static_cast<short>(w),static_cast<short>(rows)},{0,0},&rect);
 }
 
 void Footer::hide() {
     std::lock_guard lock(mutex_);
-    if (row_ >= 0) paint(true);
-    row_ = -1;
+    erase();
     busy_ = false;
     wake_.notify_one();
 }
-void Footer::show(const std::string& label, bool busy) {
+void Footer::before_text(std::string_view text) {
+    if (!enabled_ || text.empty()) return;
+    std::lock_guard lock(mutex_);
+    if (row_ < 0) return;
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (!GetConsoleScreenBufferInfo(output(),&info)) return;
+    // UTF-8 byte length bounds normal display width. Leave the dock intact
+    // on ordinary deltas; remove it only before a write could scroll it.
+    size_t lines = std::count(text.begin(),text.end(),'\n');
+    auto columns = text.size()+7*std::count(text.begin(),text.end(),'\t');
+    lines += (info.dwCursorPosition.X+columns)/std::max(1,int(info.dwSize.X)-1);
+    if (info.dwSize.X != width_ || info.srWindow.Bottom != bottom_ ||
+        int(info.dwCursorPosition.Y)+static_cast<int>(lines) >= row_) erase();
+}
+void Footer::show(const PromptStatus& status, const std::string& label, bool busy) {
     if (!enabled_) return;
     std::lock_guard lock(mutex_);
-    CONSOLE_SCREEN_BUFFER_INFO info{};
-    if (!GetConsoleScreenBufferInfo(output(), &info) || info.dwSize.Y < 2) return;
-    if (info.dwCursorPosition.Y >= info.srWindow.Bottom) {
-        auto x = info.dwCursorPosition.X;
-        print(L"\n");
-        if (!GetConsoleScreenBufferInfo(output(), &info) || !info.dwCursorPosition.Y) return;
-        info.dwCursorPosition.X = x;
-        --info.dwCursorPosition.Y;
-        SetConsoleCursorPosition(output(), info.dwCursorPosition);
-    }
+    if (!busy && !busy_ && row_ >= 0) return;
     label_ = widen(label);
+    status_ = status;
     busy_ = busy;
-    if (busy) { started_ = std::chrono::steady_clock::now(); wake_.notify_one(); }
-    paint(false);
+    if (busy) started_ = std::chrono::steady_clock::now();
+    paint(true);
+    wake_.notify_one();
 }
 
 std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const PromptStatus& status) {
@@ -383,14 +469,6 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
     std::wstring marker, lastFrame;
     const auto outcome = L" " + widen(status.outcome);
     auto move = [](int x, int y) { SetConsoleCursorPosition(output(), {static_cast<short>(x),static_cast<short>(y)}); };
-    auto clear = [](int y, int end, const CONSOLE_SCREEN_BUFFER_INFO& info) {
-        if (y < 0 || y > end || y >= info.dwSize.Y) return;
-        DWORD written;
-        COORD start{0,static_cast<short>(y)};
-        DWORD count = (std::min(end+1, int(info.dwSize.Y))-y) * DWORD(info.dwSize.X);
-        FillConsoleOutputCharacterW(output(),L' ',count,start,&written);
-        FillConsoleOutputAttribute(output(),info.wAttributes,count,start,&written);
-    };
     // Resizing ConPTY rewraps the *old* frame (including menu and hints),
     // and may scroll it up before the first resize notification arrives.
     // Locate the status row above the live caret instead of erasing at stale
@@ -443,7 +521,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         // Blank space between a docked prompt and transcript is reusable.
         anchor = start;
         while (anchor > info.srWindow.Top && read(anchor-1) && content.find_first_not_of(L' ') == content.npos) --anchor;
-        clear(start,std::max<int>(bottom, info.srWindow.Bottom),info);
+        clear_rows(start,std::max<int>(bottom, info.srWindow.Bottom),info);
         firstRow = bottom = -1;
     };
     // A window-only resize need not post WINDOW_BUFFER_SIZE_EVENT. Poll on
@@ -468,18 +546,21 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         if (anchor < 0) anchor = info.dwCursorPosition.Y;
         anchor = std::clamp(anchor,0,int(info.dwSize.Y)-1);
         if (submit) {
-            clear(firstRow,bottom,info);
+            clear_rows(firstRow,bottom,info);
             move(0,anchor);
-            std::wstring_view rest(text);
-            do {
-                auto end = rest.find(L'\n');
-                auto part = rest.substr(0,end);
-                Row row(color,std::max(w,width(part)+2));
-                row.add(p.mark,L"› "); row.add(p.text,part);
+            // Commit one message, not a series of prompts. Use exactly the
+            // editor's line breaks, including intentional empty lines, but
+            // keep visual indentation out of the submitted string.
+            layout.wrap(text,cursor,std::max(2,w-3));
+            bool command = text.starts_with(L'/');
+            if (!command) print(L"\n");
+            for (int i = 0; i < layout.count(); ++i) {
+                Row row(color,w);
+                row.add(p.mark,i == 0 ? L"› " : L"  ");
+                row.add(p.text,layout.row(text,i));
                 row.end();
-                if (end == rest.npos) break;
-                rest.remove_prefix(end+1);
-            } while (true);
+            }
+            if (!command) print(L"\n");
             return;
         }
         matches = !dismissed && cursor == text.size() ? search_commands(text) : Matches{};
@@ -496,17 +577,18 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         int rows = extras+visible+menu;
         if (anchor+rows-1 > info.srWindow.Bottom) {
             int scroll = anchor+rows-1-info.srWindow.Bottom;
-            clear(firstRow,bottom,info);
+            clear_rows(firstRow,bottom,info);
             firstRow = bottom = -1;
             move(0,info.srWindow.Bottom);
             print(std::wstring(scroll,L'\n'));
             if (!GetConsoleScreenBufferInfo(output(), &info)) return;
             anchor = static_cast<short>(info.srWindow.Bottom-rows+1);
         }
-        // In a viewport-sized buffer (Windows Terminal) dock at its bottom.
-        int top = info.dwSize.Y == h ? info.srWindow.Bottom-rows+1 : anchor;
-        clear(firstRow,std::min(top-1,bottom),info);
-        clear(std::max(firstRow,top+rows),bottom,info);
+        // The transcript anchor is independent of the dock, including in
+        // classic consoles whose buffer is taller than the viewport.
+        int top = info.srWindow.Bottom-rows+1;
+        clear_rows(firstRow,std::min(top-1,bottom),info);
+        clear_rows(std::max(firstRow,top+rows),bottom,info);
         firstRow = top;
         bottom = top+rows-1;
         marker = details ? outcome.substr(0,w) : L"› ";
@@ -574,30 +656,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         }
         if (details) {
             Row meta(color,w);
-            // The threshold is user-configured, not the model's context limit.
-            std::wstring context;
-            if (w >= 23) context = std::format(L"ctx {}",status.context);
-            auto extra = [&](const std::wstring& part) {
-                if (!context.empty() && width(context)+width(part)+2 <= w/2) context += part;
-            };
-            if (status.trim > 0) extra(std::format(L" · {:.0f}% of trim",100.0*status.context/status.trim));
-            if (!status.usage.empty()) extra(L" · " + widen(status.usage));
-            int reserve = context.empty() ? 0 : width(context)+2;
-            // Never strand a separator or silently present a clipped name as complete.
-            auto field = [&](const wchar_t* ink, std::wstring_view prefix, const std::string& value) {
-                if (value.empty()) return;
-                int room = meta.left-reserve-width(prefix);
-                auto name = widen(value);
-                if (room < 4 && width(name) > room) return;
-                meta.add(ink,prefix);
-                meta.clipped(ink,name,reserve);
-            };
-            field(p.text,L" ",status.model);
-            field(p.muted,L"  ",status.effort);
-            if (w > 55) field(p.muted,L"  ·  ",status.project);
-            field(p.muted,L"  ⎇ ",status.branch);
-            field(p.muted,L"  ",status.mode);
-            meta.right(p.muted,context); paint(meta);
+            metadata(meta,status,p); paint(meta);
         }
         caretOffset = inputY-top;
         move(0,top);
@@ -700,7 +759,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
     CONSOLE_SCREEN_BUFFER_INFO info{};
     if (firstRow >= 0 && GetConsoleScreenBufferInfo(output(), &info)) {
         if (lastBufferWidth != info.dwSize.X || lastBufferHeight != info.dwSize.Y) relocate(info);
-        clear(firstRow,bottom,info);
+        clear_rows(firstRow,bottom,info);
         move(0,anchor);
     }
     throw Cancelled{};

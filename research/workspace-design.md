@@ -1,0 +1,52 @@
+# Keeping workspace memory off the critical path
+
+Decision for `42a7954`: **reuse the filesystem capture for ordinary history; separate inspection from capture; make full Git evidence explicit**. Do not silently downgrade an explicitly requested Git checkpoint. This is a research recommendation, not an installed optimization. The [paired build comparison](workspace-paired.md) measures the published defaults. Measurements below are additional local design experiments, not that comparison rerun with changed binaries.
+
+## Why it costs time
+
+1. `src/core/workspace.cpp` already reads eligible working bytes and verifies the private objects on a normal save. On the Git path, `capture_git` in `src/core/git_snapshot.cpp` additionally reads repository state twice and calls back into `scan()` for consistency. For a populated checkout with ordinary eligible blobs each state read launches root, branch, HEAD, tree and index commands. Parents, batch sizes and batch contents add three: **13 per checkpoint, 26 per edit**. Even when contents deduplicate on disk, the collector asks for all distinct eligible Git blobs again. Counting bytes stored does not measure work done.
+2. In `src/win32/shell.cpp`, an empty `PeekNamedPipe` triggers `WaitForSingleObject(process,1)`. It waits on **process termination**, not available stdout. A producer can fill the pipe and block before the consumer wakes. A nominal millisecond is not a guaranteed wall-clock delay. Time waiting also includes real Git work; it is not all removable overhead.
+3. Independently of Git, `Workspace` parses `index.json` at open, and `publish()` serializes and atomically replaces **all** points and undo steps at both boundaries. This predates the new feature. With an ever-growing history, publication work grows even if the files never change. Reducing Git calls cannot fix that.
+
+### Profile and test alternatives
+
+An isolated instrumented Release build from a `git archive` ran the [same setup](workspace-paired.mjs) with one real edit per request, rotating mode order, one unmeasured first edit per mode and separate homes. Timers surrounded the two state reads, parent query + parsing, blob collection + storage, rescan, and merge. With 256 files, the two checkpoints together in the stock profile took 1,834 ms (median of five). State reads took about 719 ms, parent query + parsing 83 ms, blob collection + storage 725 ms, working rechecks 116 ms, and final layer comparison 3 ms. The remainder includes normal scans and publication. Phase medians need not sum to the total. Time through child creation summed to only 79 ms; **not** every millisecond spent waiting for Git is process creation.
+
+In that run, increasing only the blob pipe from 64 KiB to 1 MiB reduced checkpoint time to 1,369 ms. Overlapping branch and index reads with HEAD then tree after root validation gave 1,532 ms. Combining them gave 1,146 ms. Both state reads remained. The small fixture's first series had substantial machine-load drift; a second five-edit series (32 files) measured 1,015 / 992 / 745 / 757 ms respectively. Do not use the bigger pipe alone as a general solution.
+
+A second experiment changed only blob transport and optionally overlapped metadata commands as above. The reader prototype used blocking `ReadFile` on a worker with the same 64 KiB pipe, byte ceiling and 15-second supervisor deadline. Four measured edits per mode after a warm-up, rotating order. Median **sum of both checkpoint durations** in ms (not whole requests):
+
+| Tracked fixture | Stock | 1 MiB pipe | Drain as available | Drain + overlap |
+|---|---:|---:|---:|---:|
+| 255 × 4 KiB plus edited file | 1,583.5 | 1,312.3 | 1,274.1 | 1,077.1 |
+| 31 × 128 KiB plus edited file | 3,060.7 | 1,210.0 | 1,163.2 | 939.7 |
+
+For the latter fixture the two `cat-file --batch` calls alone took 1,965 ms stock versus 95 ms with the reader worker alone. Stock spent 1,934 ms in roughly 129 waits. The pipe change alone helped considerably but does not bound waits as payload size grows. These are separate runs from the five-edit profiles above.
+
+The profile variants were disposable lab edits, not changes to the production runtime. They verified the final working, staged and HEAD fixture values per arm, not full compatibility or safety. These are small, warm samples, not estimates of tail latency. The original paired study remains the reference for uninstrumented end-to-end performance.
+
+## Does normal memory get slower over time?
+
+Run `node research/workspace-depth.mjs BUILD_DIR` with the current Release test build. It duplicates a real manual point with unique IDs in a disposable private home, fixes the 32-file tree, and rotates four history depths. Each timed production probe opens the workspace, saves one ordinary checkpoint, and exits. File setup and validation are outside the timer. The benchmark checks the new point and identical tree. These are synthetic manual histories, not thousands of independent projects or edits.
+
+| Prior checkpoints | Actual save incl. process, ms | Model JSON, ms | Model SQLite rollback, ms | Model SQLite WAL, ms |
+|---:|---:|---:|---:|---:|
+| 1 | 47.1 | 2.87 | 3.28 | 0.94 |
+| 100 | 53.9 | 2.58 | 3.01 | 0.77 |
+| 1,000 | 63.4 | 4.66 | 3.20 | 0.76 |
+| 10,000 | 212.1 | 22.10 | 3.41 | 0.89 |
+
+Production medians use eight samples after warm-up. The last three columns are **a different experiment**, not a forecast of total save latency. Run `node research/workspace-depth.mjs BUILD_DIR --index-model DELETE` or `... WAL` with Node 24.19 (bundled SQLite 3.53.3). JSON figures are from the rollback comparison. The metadata model compares parsing, appending, flushing and renaming JSON to reading the latest point and inserting one row on an open SQLite connection (`synchronous=FULL`, unique ID, prepared statements). Sixteen alternating measured trials after warm-up. JSON resets to the specified prior count each time; SQLite starts there and grows by 17 rows. No tree I/O, process startup, cold database open, lock contention, undo, migration, pruning or long-run checkpoint maintenance in this model. It tests the scaling mechanism, not production equivalence.
+
+## Design to implement in order
+
+1. **No new work in ordinary requests.** Keep filesystem backups and link each archived exchange to existing point IDs. Do not start Git, a watcher, a database migration or a background scan to service default requests. Decouple read-only `fh-history` access from `--git-snapshots` under the same project and exclusion rules. Keep automatic recall opt-in. Prefer the already emitted session + exchange locator; on explicit lookup, resolve it to snapshot IDs locally. Do not drop a matched snippet just to fit extra metadata. Preserve the 2,400-byte limit; rerun the four-pinned-note cases. A pointer is not a substitute for saving file bytes.
+2. **Bound work per checkpoint.** Keep immutable SHA-256 objects. Append point metadata to an indexed per-project store, not a second full JSON log. Use indexed lookups for IDs, session, undo steps and the current cursor. Write and verify objects first; transactionally insert the point, related step and cursor change only after objects are durable. Keep readers on the last committed version. Page long listings; never load the whole table in a constructor. A failed operation may leave an orphan, never a published reference to an incomplete object. Migrate existing stores explicitly under the writer lock, verify mappings and preserve a rollback copy; no surprise first-request conversion. Use short transactions, test concurrent readers and power-loss recovery. Budget retention separately; avoid silently expiring an exchange's referenced evidence.
+3. **Exact Git evidence only where needed.** `/snapshot git` for a single point; `--git-snapshots` for both boundaries when staged history matters. Never reconstruct yesterday's index from today's checkout. A deferred scan cannot prove what was staged before an edit. First improve bounded output consumption with an independent timeout, cancellation, output cap and restricted handle inheritance. Test bounded concurrency separately under load. Then evaluate Git's `cat-file --batch-command` with size checks and a bounded lifetime to avoid repeated process starts. Reuse verified immutable content by repository/object format and object ID only when eligibility, availability, byte limits and private digest verification still hold. Retain the final working, branch, HEAD and index checks. Do not use `git status` filters or rely on timestamps alone. Avoid switching to libgit2 until a compatibility suite covers linked worktrees, split/sparse/conflicted indexes, partial clones and supported hash formats.
+4. **Gate the default separately.** Assert zero additional Git launches on the default fixture. Require the exact-recovery and exclusion tests, no loss of recall rows under note pressure, and paired release timings for unchanged and edited projects at both shallow and deep history. Track total request, two captures, and lookup separately. Example rollout rule: investigate a repeated median increase above both 5% and 5 ms, or p95 above both 10% and 15 ms, on at least 50 matched requests per arm. If results are noisy, retest; do not promote by default. Also run a large-blob case, a cold start and an external modification during capture. These are proposed engineering limits, not guarantees or measured tails.
+
+## Reference checks
+
+- Microsoft: [anonymous pipe operations](https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipe-operations) and [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject). Anonymous pipes do not provide overlapped I/O; blocking reads need independent deadline supervision.
+- Git 2.55 local manual: [batch-command, info, contents and flush](https://git-scm.com/docs/git-cat-file). In-process alternative: [libgit2 index refresh](https://libgit2.org/docs/reference/main/index/git_index_read.html). Neither eliminates the need to capture a mutable index at the right moment.
+- SQLite: [atomic commit](https://sqlite.org/atomiccommit.html) and [WAL operation and version notes](https://sqlite.org/wal.html). Do not assume the Node engine is the installed Windows library. The local `winsqlite3` reports 3.43.2; confirm platform fixes and concurrent behavior before considering WAL. Start with rollback journaling or a verified, maintained runtime; do not disable sync for a benchmark win.

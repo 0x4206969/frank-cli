@@ -87,7 +87,8 @@ bool resize_menu() {
             COORD below{0,static_cast<short>(info.dwCursorPosition.Y+1)};
             if (!ReadConsoleOutputCharacterW(out,meta.data(),info.dwSize.X,below,&n)) continue;
             auto hint = text.find(L"Terminal colors");
-            if (info.dwCursorPosition.X == 6 && static_cast<size_t>(info.dwCursorPosition.Y) == pos/stride &&
+            if (below.Y == info.srWindow.Bottom && info.dwCursorPosition.X == 6 &&
+                static_cast<size_t>(info.dwCursorPosition.Y) == pos/stride &&
                 hint != text.npos && hint == text.rfind(L"Terminal colors") && text.find(L"FreeHand") != text.npos &&
                 state.find(L"Esc close") == static_cast<size_t>(rect.Right-rect.Left)-wcslen(L"Esc close") &&
                 menu.starts_with(L"→ /theme") && meta.find(L"ctx 0") != meta.npos) return true;
@@ -121,6 +122,15 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
         if (!ready || GetLastError() == ERROR_ALREADY_EXISTS) return 45;
         line += L" --handoff " + nonce;
     }
+    // Simulate launching from an existing PowerShell window, including stale
+    // text below the cursor that simply moving home would leave behind.
+    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO before{};
+    DWORD written = 0;
+    constexpr std::wstring_view shell = L"PowerShell startup\r\nPS> .\\start.ps1\r\n";
+    if (!WriteConsoleW(output,shell.data(),static_cast<DWORD>(shell.size()),&written,nullptr) ||
+        !GetConsoleScreenBufferInfo(output,&before) ||
+        !WriteConsoleOutputCharacterW(output,L"STALE",5,{0,before.srWindow.Bottom},&written)) return 73;
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
@@ -150,6 +160,15 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     if (!expect(L"FreeHand")) return 6;
     auto committed = cursor;
     if (!expect(resume ? L"› Ask a follow-up" : L"› What would you like to work on?")) return 56;
+    CONSOLE_SCREEN_BUFFER_INFO after{};
+    if (!GetConsoleScreenBufferInfo(output,&after)) return 74;
+    auto count = DWORD(after.dwSize.X)*(after.srWindow.Bottom-after.srWindow.Top+1);
+    std::wstring visible(count,L' ');
+    if (!ReadConsoleOutputCharacterW(output,visible.data(),count,{0,after.srWindow.Top},&written) ||
+        visible.find(L"FreeHand") >= static_cast<size_t>(after.dwSize.X) ||
+        visible.find(L"PowerShell startup") != visible.npos || visible.find(L"STALE") != visible.npos) return 75;
+    if (after.dwCursorPosition.Y != after.srWindow.Bottom-1 ||
+        visible.substr(visible.size()-after.dwSize.X).find(L"ctx ") == visible.npos) return 76;
     cursor = committed;
     if (resume && WaitForSingleObject(ready.get(),1000) != WAIT_OBJECT_0) return 46;
     if (!base.empty()) {
@@ -158,10 +177,12 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_line(input, L"/prompt") || !expect(L"{transcript_path}")) return 48;
             if (!type_line(input, L"/model fixture") || !expect(L"Model: fixture")) return 19;
             if (!type_line(input, L"/thi\t high") || !expect(L"Thinking: high")) return 20;
-            if (!type_line(input, L"/verbosity engineering") || !expect(L"Verbosity: engineering")) return 73;
-            if (!type_line(input, L"/verbosity invalid") || !expect(L"Use /verbosity")) return 74;
             if (!type_line(input, L"/persist on") || !expect(L"Project persistence: on")) return 21;
             if (!type_line(input, L"line one\nline two") || !expect(L"exit 1,") || !expect(L"STREAM_SUCCESS")) return 22;
+            auto transcript = screen();
+            auto start = transcript.find(L"› line one");
+            if (start == transcript.npos || transcript.find(L"  line two") != start+after.dwSize.X ||
+                transcript.find(L"› line two") != transcript.npos) return 77;
             if (!expect(L"1 changed file") || !expect(L"+1") || !expect(L"preview.txt") || !expect(L"Done in")) return 58;
             // Browsing history from the middle of a draft restores the caret too.
             committed = cursor;
@@ -183,7 +204,6 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_line(input, L"third task") || !expect(L"THIRD_SUCCESS")) return 28;
             if (!type_line(input, L"/context compact") || !expect(L"Type yes:")) return 29;
             if (!type_line(input, L"yes") || !expect(L"Summary installed")) return 30;
-            if (!type_line(input, L"/verbosity normal") || !expect(L"Verbosity: normal")) return 75;
             if (!type_line(input, L"after summary") || !expect(L"AFTER_SUCCESS")) return 31;
             if (!type_line(input, L"/performance") || !expect(L"Session performance:")) return 39;
             if (!type_line(input, L"/history search followup") || !expect(L"[followup]")) return 40;

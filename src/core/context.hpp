@@ -15,6 +15,11 @@ bool paired_calls(const Json& items);
 std::string save_context(const fs::path& session, const Json& items, std::string_view reason);
 std::vector<std::string> context_history(const fs::path& session);
 Json load_context(const fs::path& session, std::string_view id);
+class Timeline;
+void compact_context(ISessionStore& store, const Options& opts, IProvider& provider, std::stop_token stop,
+                     Timeline& timeline, bool overflow = false);
+// Apply a specific provider rejection to a copy; archive the original for rollback.
+bool repair_context(ISessionStore& store, std::string_view rejection);
 void compact_context(ISessionStore& store, const Options& opts, IProvider& provider, std::stop_token stop,
                      const Sink& emit = {});
 } // namespace fh

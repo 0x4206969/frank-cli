@@ -20,7 +20,68 @@ TEST_CASE("Meter separates cached input and cache writes and limits cumulative s
     meter.update(Clock::time_point{} + std::chrono::seconds(2));
     REQUIRE(meta.at("cost_usd").get<double>() == Catch::Approx(0.00115));
     REQUIRE_FALSE(meter.budget_stop().empty());
-    REQUIRE(meter.line().find("2.0s elapsed") != std::string::npos);
+    REQUIRE(meter.line().find("0.0 min elapsed") != std::string::npos);
+}
+
+TEST_CASE("Paper meter matches Freehand status precision without rounding the underlying elapsed time") {
+    Json meta = Json::object();
+    Options options;
+    options.paper = true;
+    Meter meter(meta, options, Clock::time_point{});
+    meter.account({{"input_tokens", 1234567}, {"output_tokens", 2000}, {"cost_usd", 1.234},
+                   {"input_tokens_details", {{"cached_tokens", 1100}}}});
+    meter.update(Clock::time_point{} + std::chrono::milliseconds(65132));
+    CHECK(meta.at("elapsed_ms") == 65132);
+    CHECK(meta.at("elapsed_s") == 65.1);
+    CHECK(meter.line() == "[harness] turn 1 | context 1,234,567 tokens | total in 1,234,567 (cached 1,100) out 2,000 | $1.23 | 1.1 min elapsed");
+    meta["cost_known"] = false;
+    CHECK(meter.line().find(" | 1.1 min elapsed") != std::string::npos);
+    CHECK(meter.line().find('$') == std::string::npos);
+}
+
+TEST_CASE("Microsoft gateway aliases price the model, not the deployment name") {
+    CHECK(base_model("my-gateway-claude-opus-5-5") == "claude-opus-5-5");
+    CHECK(base_model("deepseek/deepseek-reasoner") == "deepseek-reasoner");
+    CHECK(base_model("Custom/Unknown:version@team") == "Unknown");
+    Options o;
+    o.model = "team/gw-GPT-6-ASTRA:deployment@account";
+    apply_model_prices(o);
+    CHECK(o.model == "team/gw-GPT-6-ASTRA:deployment@account");
+    REQUIRE(o.long_prices);
+    Json meta = Json::object();
+    Meter meter(meta, o, {});
+    meter.account({{"input_tokens", 300000}});
+    CHECK(meta.at("cost_usd") == 6.0);
+    CHECK(meta.at("reasoning_tokens") == 0);
+    CHECK(meta.at("cost_known") == true);
+}
+
+TEST_CASE("Explicit flat prices win and absent details preserve cumulative reasoning usage") {
+    Options o;
+    o.model = "gpt-6-astra";
+    o.prices = Prices{10,1,50,10};
+    apply_model_prices(o);
+    Json meta = {{"reasoning_tokens", 42}};
+    Meter meter(meta, o, {});
+    meter.account({{"input_tokens", 300000}});
+    CHECK(meta.at("cost_usd") == 3.0);
+    CHECK(meta.at("reasoning_tokens") == 42);
+    CHECK_FALSE(o.long_prices);
+}
+
+TEST_CASE("An unknown bill cannot be erased by the next known response") {
+    Options o;
+    o.model = "gpt-6-astra";
+    o.max_cost = 50;
+    apply_model_prices(o);
+    for (const auto& usage : {Json::object(), Json{{"input_tokens",-1}}, Json{{"input_tokens",42},{"output_tokens","bad"}}}) {
+        Json meta = Json::object();
+        Meter meter(meta, o, {});
+        meter.account(usage);
+        meter.account({{"input_tokens", 100}});
+        CHECK(meta.at("cost_known") == false);
+        CHECK_FALSE(meter.budget_stop().empty());
+    }
 }
 
 TEST_CASE("A long prompt switches the entire request to long-context rates") {
@@ -32,7 +93,7 @@ TEST_CASE("A long prompt switches the entire request to long-context rates") {
     meter.account({{"input_tokens",272000}, {"output_tokens",0}});
     CHECK(meta.at("cost_usd").get<double>() == Catch::Approx(0.68));
     meter.account({{"input_tokens",272001}, {"output_tokens",2}, {"input_tokens_details", {{"cached_tokens",1}}}});
-    CHECK(meta.at("cost_usd").get<double>() == Catch::Approx(2.0400455));
+    CHECK(meta.at("cost_usd").get<double>() == Catch::Approx(2.040046));
 }
 
 namespace {
@@ -40,7 +101,9 @@ struct FakeModel final : IProvider {
     std::vector<Json> scripted, seen;
     Json respond(const Json& request, std::stop_token, const Sink&) override {
         seen.push_back(request);
-        return scripted.at(seen.size() - 1);
+        const auto& next = scripted.at(seen.size() - 1);
+        if (next.is_string()) throw ProviderError(next.get<std::string>(), "Fixture rejection");
+        return next;
     }
 };
 struct FakeShell final : IShell {
@@ -306,7 +369,7 @@ TEST_CASE_METHOD(Harness, "Compaction is text-only, charged and reversible witho
         CHECK(request.dump().find("never include this") == std::string::npos);
         CHECK(request.dump().find("recent task") == std::string::npos);
         CHECK(request.dump().find("previous output") != std::string::npos);
-        REQUIRE(store->items().size() == 5);
+        REQUIRE(store->items().size() == 4);
         CHECK(store->items()[0]["role"] == "user");
         for (size_t i = 1; i < 4; ++i) CHECK(store->items()[i] == original[i+3]);
         CHECK(store->meta()["last_context_tokens"] == 1250);
@@ -322,13 +385,14 @@ TEST_CASE_METHOD(Harness, "Compaction is text-only, charged and reversible witho
     }
     SECTION("tool output, incomplete answers, refusals and expansion are never applied") {
         provider.scripted = {response({call("rogue")}), response({assistant("partial")}, "incomplete"),
-            response({Json{{"type", "refusal"}}}), response({assistant(std::string(6000, 'x').c_str())})};
-        for (int i = 0; i < 4; ++i) {
+            response({Json{{"type", "refusal"}}}), response({assistant(std::string(6000, 'x').c_str())}),
+            response({assistant(" \t\n\r\v\f")})};
+        for (int i = 0; i < 5; ++i) {
             REQUIRE_THROWS(compact_context(*store, opts, provider, {}));
             CHECK(store->items() == original);
             CHECK(context_history(opts.session).empty());
         }
-        CHECK(store->meta()["input_tokens"] == 320);
+        CHECK(store->meta()["input_tokens"] == 400);
     }
     SECTION("an external edit made during inference takes priority") {
         struct Edit final : IProvider {
@@ -346,7 +410,7 @@ TEST_CASE_METHOD(Harness, "Compaction is text-only, charged and reversible witho
     CHECK(shell.executed.empty());
 }
 
-TEST_CASE_METHOD(Harness, "Local pressure policy never spends an extra provider request") {
+TEST_CASE_METHOD(Harness, "High context usage does not rewrite tool results or spend an extra request") {
     for (int i = 0; i < 9; ++i) {
         auto id = std::to_string(i);
         store->append(call(id.c_str()));
@@ -354,26 +418,19 @@ TEST_CASE_METHOD(Harness, "Local pressure policy never spends an extra provider 
     }
     store->meta()["last_context_tokens"] = 12000;
     provider.scripted = {response({assistant("done")})};
-    SECTION("default is disabled") { }
-    SECTION("above the configured token threshold") { opts.auto_trim_tokens = 10000; }
-    SECTION("below the configured token threshold") { opts.auto_trim_tokens = 14000; }
     CHECK(run().status == "done");
     REQUIRE(provider.seen.size() == 1);
-    auto trimmed = provider.seen.front().dump().find("Archived tool output") != std::string::npos;
-    CHECK(trimmed == (opts.auto_trim_tokens == 10000));
+    CHECK(provider.seen.front().at("input").at(1).at("output") == std::string(4000, 'x'));
 }
 
-TEST_CASE_METHOD(Harness,"Retrieved memory is transient and never enters a paper request") {
-    provider.scripted = {response({assistant("ok")}),response({assistant("ok")})};
-    int calls = 0;
-    auto fetch = [&]{ ++calls; return "NOTE_MARKER"; };
-    REQUIRE(submit(opts,"request",*store,provider,shell,{},{},{},nullptr,fetch).exit_code() == 0);
-    CHECK(provider.seen[0]["input"].dump().find("NOTE_MARKER") != std::string::npos);
-    CHECK(store->items().dump().find("NOTE_MARKER") == std::string::npos);
-    opts.paper = true;
-    REQUIRE(submit(opts,"next",*store,provider,shell,{},{},{},nullptr,fetch).exit_code() == 0);
-    CHECK(provider.seen[1].dump().find("NOTE_MARKER") == std::string::npos);
-    CHECK(calls == 1);
+TEST_CASE_METHOD(Harness, "A checkpoint failure stops the first command before staging or launch") {
+    provider.scripted = {response({call("blocked")})};
+    auto blocked = []() -> Workspace& { throw std::runtime_error("workspace busy"); };
+    auto result = submit(opts,"request",*store,provider,shell,{},{},{},blocked);
+    CHECK(result.status == "error");
+    CHECK(result.summary.find("workspace busy") != std::string::npos);
+    CHECK(shell.executed.empty());
+    CHECK(store->items().size() == 1);
 }
 
 TEST_CASE("Prompt substitution leaves placeholder-like directory names intact") {
@@ -421,18 +478,12 @@ TEST_CASE_METHOD(Harness, "A reminder rides the next interactive request without
     CHECK(note.dump().find("hasn't heard") != std::string::npos);
 }
 
-TEST_CASE_METHOD(Harness, "Final report preferences apply only to standard interactive requests") {
+TEST_CASE_METHOD(Harness, "Only standard interactive requests get the Microsoft interactive prompt") {
     opts.interactive = true;
     const auto standard = request_prompt(opts);
     CHECK(standard.progress);
     CHECK(standard.instructions.starts_with(opts.instructions + "\nThis is an interactive session"));
     CHECK(standard.instructions.find("## Progress updates") != std::string::npos);
-    for (auto level : {"concise", "detailed", "engineering"}) {
-        opts.verbosity = level;
-        auto instructions = request_prompt(opts).instructions;
-        CHECK(instructions.starts_with(standard.instructions));
-        CHECK(instructions.size() > standard.instructions.size());
-    }
     auto unchanged = [&] {
         auto prompt = request_prompt(opts);
         CHECK_FALSE(prompt.progress);
@@ -446,4 +497,186 @@ TEST_CASE_METHOD(Harness, "Final report preferences apply only to standard inter
     opts.paper = false;
     opts.instructions = "custom";
     unchanged();
+}
+
+TEST_CASE_METHOD(Harness, "A real overflow summarizes once and never executes the summary or archived commands") {
+    opts.max_turns = 2;
+    store->append(message("user", std::string(4096, 'x')));
+    store->append(assistant("old answer"));
+    auto large = std::string(81000, 'r');
+    store->append(message("user", "Keep this entire task" + large));
+    store->append(assistant("recent answer"));
+    store->checkpoint();
+    auto original = store->items();
+    provider.scripted = {"context_full", response({assistant("Handoff")}), response({assistant("Finished")})};
+    SECTION("summary and retry share one meter") {
+        CHECK(run().summary == "Finished");
+        REQUIRE(provider.seen.size() == 3);
+        auto& summary = provider.seen.at(1);
+        CHECK(summary.at("tools").empty());
+        CHECK(summary.at("max_output_tokens") == 16384);
+        CHECK(summary.dump().find(large) == std::string::npos);
+        auto last = provider.seen.at(2).at("input").dump();
+        CHECK(last.find("Handoff") != std::string::npos);
+        CHECK(last.find("Keep this entire task") != std::string::npos);
+        CHECK(last.find(large) != std::string::npos);
+        CHECK(store->meta()["summary_requests"] == 1);
+        CHECK(store->meta()["input_tokens"] == 160);
+        CHECK_FALSE(store->meta().at("edit_pending").get<bool>());
+    }
+    SECTION("no turns left for a retry") {
+        opts.max_turns = 1;
+        CHECK(run().status == "context_full");
+        CHECK(provider.seen.size() == 1);
+    }
+    SECTION("refuse a summary with calls") {
+        provider.scripted[1] = response({call("never")});
+        CHECK(run().status == "context_full");
+        CHECK(provider.seen.size() == 2);
+        CHECK(store->items().at(0) == original.at(0));
+        CHECK(store->meta()["input_tokens"] == 80);
+    }
+    SECTION("cancelled summary retains original") {
+        struct CancelSummary : IProvider {
+            Json respond(const Json& request, std::stop_token, const Sink&) override {
+                if (request.at("tools").empty()) throw Cancelled{};
+                throw ProviderError("context_full", "overflow");
+            }
+        } cancel;
+        CHECK(submit(opts,"request",*store,cancel,shell,{},{}).status == "interrupted");
+        CHECK(store->items().at(0) == original.at(0));
+    }
+    SECTION("summary charges stop the retry at the budget") {
+        opts.max_cost = .0005;
+        opts.prices = Prices{10,1,20,10};
+        CHECK(run().status == "stopped_max_cost");
+        CHECK(provider.seen.size() == 2);
+    }
+    SECTION("second overflow stops without making a second summary") {
+        provider.scripted[2] = "context_full";
+        CHECK(run().status == "context_full");
+        CHECK(provider.seen.size() == 3);
+        CHECK(store->items().at(0).dump().find("<summary>") != std::string::npos);
+        CHECK(load_context(opts.session, context_history(opts.session).at(0)).front() == original.front());
+    }
+    SECTION("rejection of the replacement restores history without a loop") {
+        provider.scripted[2] = "history_rejected";
+        CHECK(run().status == "history_rejected");
+        CHECK(provider.seen.size() == 3);
+        CHECK(store->items().at(0) == original.at(0));
+        CHECK_FALSE(store->meta().at("edit_pending").get<bool>());
+    }
+    CHECK(shell.executed.empty());
+}
+
+TEST_CASE_METHOD(Harness, "Overflow midway through one task summarizes the prefix and keeps whole recent tool batches") {
+    store->append(message("user", "Original goal"));
+    for (auto id : {"old", "recent1", "recent2", "recent3"}) {
+        store->append(call(id));
+        store->append({{"type","function_call_output"},{"call_id",id},{"output",std::string(30000,'a')}});
+        store->append(message("developer", "[harness] turn"));
+    }
+    provider.scripted = {"context_full",response({assistant("Summary")}),response({assistant("ok")})};
+    REQUIRE(run().status == "done");
+    const auto& history = provider.seen.at(2).at("input");
+    CHECK(paired_calls(history));
+    CHECK(provider.seen.at(1).dump().find("Original goal") != std::string::npos);
+    CHECK(history.at(0) == message("user", "The conversation history before this point was compacted into the following summary:\n\n<summary>\n## Current Task (Early Messages)\nSummary\n</summary>"));
+    CHECK(history.dump().find("recent1") != std::string::npos);
+    CHECK(history.dump().find("\"old\"") == std::string::npos);
+    CHECK(shell.executed.empty());
+}
+
+TEST_CASE_METHOD(Harness, "Provider repair removes only rejected parts and keeps an archive") {
+    store->append({{"type","reasoning"},{"encrypted_content","opaque"}});
+    auto user = message("user","keep me");
+    user["content"].push_back({{"type","input_image"},{"image_url","data:image/png;base64,test"}});
+    store->append(user);
+    store->checkpoint();
+    SECTION("vision") {
+        provider.scripted = {"image_rejected", response({assistant("ok")})};
+        REQUIRE(run().status == "done");
+        auto text = provider.seen.at(1).at("input").dump();
+        CHECK(text.find("input_image") == std::string::npos);
+        CHECK(text.find("opaque") != std::string::npos);
+    }
+    SECTION("reasoning") {
+        provider.scripted = {"reasoning_rejected",response({assistant("ok")})};
+        REQUIRE(run().status == "done");
+        auto text = provider.seen.at(1).at("input").dump();
+        CHECK(text.find("input_image") != std::string::npos);
+        CHECK(text.find("opaque") == std::string::npos);
+    }
+    SECTION("settings errors must not rewrite history") {
+        provider.scripted = {"error"};
+        CHECK(run().status == "error");
+        CHECK(context_history(opts.session).empty());
+        return;
+    }
+    auto original = load_context(opts.session, context_history(opts.session).at(0));
+    CHECK(original.at(1) == user);
+    CHECK(store->items().dump().find("keep me") != std::string::npos);
+    CHECK(shell.executed.empty());
+}
+
+TEST_CASE_METHOD(Harness, "A rolling summary splits task and history without publishing a partial replacement") {
+    const std::string prefix = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+    store->append(message("user", prefix + "previous checkpoint\n</summary>"));
+    store->append(message("user", "old request"));
+    store->append(assistant("old reply"));
+    store->append(message("user", "current request"));
+    store->append(call("old"));
+    store->append({{"type","function_call_output"},{"call_id","old"},{"output", std::string(8000,'x')}});
+    store->append({{"type","reasoning"},{"encrypted_content","retained"}});
+    store->append(call("recent"));
+    store->append({{"type","function_call_output"},{"call_id","recent"},{"output", std::string(81000,'z')}});
+    store->checkpoint();
+    const auto original = store->items();
+    opts.max_turns = 2;
+    opts.prices = Prices{10,1,20,10};
+    provider.scripted = {"context_full",response({assistant(" history ")}),response({assistant(" task ")}),response({assistant("done")})};
+    SECTION("both parts use the same timeline and separately billed calls") {
+        std::vector<unsigned> requests;
+        auto result = submit(opts,"continue",*store,provider,shell,{},[&](const Json& event) {
+            if (event.value("action","") == "provider") requests.push_back(event.at("request").get<unsigned>());
+        });
+        REQUIRE(result.status == "done");
+        CHECK(requests == std::vector<unsigned>{1,2,3,4});
+        REQUIRE(provider.seen.size() == 4);
+        auto first = provider.seen.at(1).at("input").dump();
+        auto second = provider.seen.at(2).at("input").dump();
+        CHECK(first.find("previous checkpoint") != first.npos);
+        CHECK(first.find("old request") != first.npos);
+        CHECK(first.find("current request") == first.npos);
+        CHECK(second.find("previous checkpoint") == second.npos);
+        CHECK(second.find("current request") != second.npos);
+        CHECK(second.find("6000 more characters truncated") != second.npos);
+        CHECK(provider.seen.at(1).at("tools").empty());
+        CHECK(provider.seen.at(2).at("tools").empty());
+        const auto& last = provider.seen.at(3).at("input");
+        REQUIRE(last.size() == 5);
+        CHECK(last.front() == message("user",prefix + "history\n\n## Current Task (Early Messages)\ntask\n</summary>"));
+        for (size_t i = 0; i < 3; ++i) CHECK(last[1+i] == original[6+i]);
+        CHECK(store->meta()["model_calls"] == 3);
+        CHECK(store->meta()["summary_requests"] == 2);
+        CHECK(store->meta()["turn"] == 2);
+        CHECK(store->meta()["cost_usd"].get<double>() == Catch::Approx(.0036));
+        CHECK(context_history(opts.session).size() == 1);
+    }
+    SECTION("budget runs out between summaries") {
+        opts.max_cost = .001;
+        CHECK(run().status == "stopped_max_cost");
+        CHECK(provider.seen.size() == 2);
+        CHECK(store->meta()["summary_requests"] == 1);
+        CHECK(store->items().front() == original.front());
+        CHECK(context_history(opts.session).empty());
+    }
+    SECTION("a tool in the second summary invalidates the entire replacement") {
+        provider.scripted[2] = response({call("ignored")});
+        CHECK(run().status == "context_full");
+        CHECK(provider.seen.size() == 3);
+        CHECK(store->items().front() == original.front());
+        CHECK(context_history(opts.session).empty());
+    }
+    CHECK(shell.executed.empty());
 }

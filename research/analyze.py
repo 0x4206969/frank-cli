@@ -5,7 +5,7 @@ from collections import defaultdict
 from math import isfinite
 import numpy as np
 from scipy import stats
-from protocol import ASTRA, OPUS, SOL, SONNET, FLASH, FIRST, lines, plan
+from protocol import ASTRA, OPUS, SOL, SONNET, FLASH, FIRST, MINIMAL, RATE_CARDS, lines, plan, validate_execution, validate_timing
 
 SEED, BOOT, PERM = 20261201, 20_000, 50_000
 
@@ -90,8 +90,11 @@ def analyze(records, strict=False, boot=BOOT, perm=PERM, seed=SEED):
     cells = defaultdict(dict); rng = np.random.default_rng(seed)
     price_cards = set()
     for row in records:
+        if row.get('group')=='lockstep':
+            raise ValueError('analyze lockstep trials separately with protocol.py lockstep')
         if row.get('cost') is not None:
             price_cards.add(row.get('pricing','v1'))  # pre-versioned exports used v1
+            if not price_cards.issubset(RATE_CARDS): raise ValueError('unknown cost pricing')
             if len(price_cards)>1: raise ValueError('mixed cost pricing; re-export on a single rate card')
         key = (row['suite'],row['model'],row['agent']); trial = (row['task'],row['round'])
         if not all(isinstance(s,str) and s for s in (*key,row['task'])) or type(row['round'])!=int or row['round']<1:
@@ -109,7 +112,15 @@ def analyze(records, strict=False, boot=BOOT, perm=PERM, seed=SEED):
             if len({frozenset(t for t,r in group) for key,group in cells.items() if key[0]==suite})!=1:
                 raise ValueError('models on different task sets')
         expected = {(r['suite'],r['model'],r['agent']):r for r in plan() if r['group']!='lockstep'}
-        if cells.keys()!=expected.keys(): raise ValueError('expected complete main, ablation and lower-tier matrix')
+        if strict=='main': expected={k:v for k,v in expected.items() if v['group']=='main'}
+        if cells.keys()!=expected.keys(): raise ValueError('expected complete study matrix')
+        for key,cell in cells.items():
+            planned=expected[key]
+            for record in cell.values():
+                if not record.get('status') or record.get('net_us') is None:
+                    raise ValueError('missing trial status or net time')
+                validate_execution(planned,record)
+                validate_timing(record)
     paired, cohorts, report, checks = [],defaultdict(list),[],{}
     for key in sorted(cells):
         suite,model,agent=key; cell=cells[key]
@@ -131,7 +142,7 @@ def analyze(records, strict=False, boot=BOOT, perm=PERM, seed=SEED):
             name = metric.replace('_us','_minutes')
             base,fh=matrix(cell,metric),matrix(ref,metric)
             if base is None or fh is None:
-                if strict and (metric=='aligned_us' or (metric=='cost' and model!=FLASH)):
+                if strict and model!=FLASH and metric in ('aligned_us','cost'):
                     raise ValueError(f'missing {metric} in {key}')
                 continue
             means=base.mean(0)
@@ -144,6 +155,7 @@ def analyze(records, strict=False, boot=BOOT, perm=PERM, seed=SEED):
             if agent=='freehand' or metric in ('turns','edits','input_tokens'): continue
             row,dist,null,draws=inference([fh,base],rng,boot,perm)
             family='ablation' if agent in ('fixed90','codex-tools') else 'lower' if model in (SOL,SONNET,FLASH) else 'main'
+            if agent in MINIMAL: family='supplement'
             row.update(suite=suite,model=model,agent=agent,metric=name,family=family)
             if metric=='cost' and base.mean()>0:
                 row['ratio']=fh.mean()/base.mean()
@@ -157,7 +169,7 @@ def analyze(records, strict=False, boot=BOOT, perm=PERM, seed=SEED):
             if metric=='score_pp' and suite=='tb4':
                 checks[model,agent]=tasks,fh,base
         report.append(summary)
-    for family in ('main','ablation','lower'):
+    for family in ('main','ablation','lower','supplement'):
         for metric in sorted({r['metric'] for r in paired}):
             group=[r for r in paired if r['family']==family and r['metric']==metric]
             holm(group,'p_holm')
@@ -184,6 +196,10 @@ def analyze(records, strict=False, boot=BOOT, perm=PERM, seed=SEED):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('trials');p.add_argument('--strict',action='store_true')
+    p.add_argument('trials')
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--strict',action='store_true')
+    mode.add_argument('--strict-main',action='store_const',const='main',dest='strict',
+                      help='require only the full Table 2 study, without lower-tier or ablation runs')
     args=p.parse_args()
     print(json.dumps(analyze(lines(args.trials),args.strict),allow_nan=False,indent=2))

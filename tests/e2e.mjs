@@ -31,8 +31,10 @@ const service = http.createServer(async (req, res) => {
     assert.ok(!raw.includes(key));
     const data = JSON.parse(raw);
     assert.equal(data.store, false);
-    if (data.instructions.startsWith("Summarize this historical transcript")) {
+    if (data.instructions.startsWith("You are a context summarization assistant.")) {
       assert.deepEqual(data.tools, []);
+      assert.equal(data.max_output_tokens, 16384);
+      assert.match(data.input[0].content[0].text, /^<conversation>\n/);
     } else {
       assert.deepEqual(data.tools.map(t => t.name), ["bash"]);
       assert.ok(!data.tools[0].strict);
@@ -111,13 +113,18 @@ try {
   assert.equal(requests.length, 0);
   fs.writeFileSync(path.join(project, "AGENTS.md"), "PRIVATE_PROJECT_INSTRUCTIONS");
   answer(reply("OLD_MARKER"));
-  await run([...flags, "-p", "seed"]);
+  const seed = lines((await run([...flags, "--json", "-p", "seed"])).stdout);
+  assert.ok(!seed.some(e => ["snapshot", "workspace"].includes(e.type) || e.action?.startsWith("workspace_")));
+  assert.ok(!fs.existsSync(path.join(home,"workspaces")), "text alone must not open the project snapshot store");
   const dir = lastSession();
   const id = path.basename(dir);
   const file = path.join(dir, "transcript.json");
   assert.ok(!JSON.stringify(requests[0]).includes("PRIVATE_PROJECT_INSTRUCTIONS"));
 
   assert.equal(requests[0].instructions,expectedPrompt(dir));
+  assert.deepEqual(requests[0].reasoning,{effort:'high'});
+  assert.equal(requests[0].prompt_cache_key,id);
+  assert.equal(requests[0].parallel_tool_calls,true);
   assert.equal(read(path.join(dir,"prompt.md")),expectedPrompt(dir));
   assert.match(requests[0].tools[0].description,/Git for Windows/);
   assert.deepEqual(requests[0].tools[0].parameters.required,["command"]);
@@ -135,6 +142,7 @@ try {
   const edited = await run([...flags, "-c", "-p", "-"], 0, "edit me Ω");
   assert.equal(edited.stdout, "done Ω\n");
   assert.equal(requests.at(-1).instructions,custom);
+  assert.equal(requests.at(-1).prompt_cache_key,id);
   assert.equal(read(path.join(dir,"prompt.md")),custom);
   let items = requests.at(-1).input;
   const messages = items.filter(i => i.type === "message");
@@ -158,7 +166,10 @@ try {
   assert.ok(events.find(e => e.type === "snapshot").id);
   const actions = events.filter(e => e.type === "timing");
   const summary = events.find(e => e.type === "timing_summary");
-  assert.equal(actions[0].action, "workspace_before");
+  assert.equal(actions.filter(e => e.action === "workspace_before").length, 1);
+  const checkpoint = actions.findIndex(e => e.action === "workspace_before");
+  assert.ok(actions.findIndex(e => e.action === "provider") < checkpoint);
+  assert.ok(checkpoint < actions.findIndex(e => e.action === "bash"));
   assert.equal(actions.at(-1).action, "workspace_after");
   const dashboard = JSON.parse((await run(["performance", "--resume", id, "--json"])).stdout);
   assert.equal(dashboard.submissions, 3);
@@ -314,7 +325,9 @@ try {
   assert.equal(total.paper_exec_us, total.paper_net_us - total.provider_us);
   assert.equal(total.provider_us, retried[0].duration_us + retried[1].duration_us);
   assert.equal(retryEvents.filter(e => e.type === "retry").length, 1);
-  assert.ok(retryEvents.find(e => e.type === "meter").message.includes("$0.000740"));
+  assert.ok(retryEvents.find(e => e.type === "meter").message.includes("$0.00 | "));
+  const retrySession = retryEvents.find(e => e.type === 'session').directory;
+  assert.equal(JSON.parse(read(path.join(retrySession,'.state/meta.json'))).cost_usd, 0.000740);
 
   await run([...flags, "--thinking", "invalid", "-p", "rejected"], 2);
   answer(reply("selected"));
@@ -375,9 +388,8 @@ try {
     assert.equal(requests.at(-3).instructions,first.instructions);
     assert.ok(first.instructions.startsWith("You are a coding agent. You run inside a minimal framework:"));
     const compacted = requests.at(-1);
-    // Normal mode restores the exact upstream suffix even mid-session. The saved custom
-    // prompt above is untouched; migration re-enables the persisted project preference.
-    assert.ok(first.instructions.startsWith(compacted.instructions + "\nFor development tasks"));
+    // The same unmodified Microsoft suffix applies after migration and manual compaction.
+    assert.equal(first.instructions,compacted.instructions);
     const start = compacted.instructions.indexOf("\nThis is an interactive session");
     assert.ok(start > 0);
     assert.equal(createHash('sha256').update(compacted.instructions.slice(start)).digest('hex'),
@@ -389,7 +401,7 @@ try {
     assert.deepEqual(requests.at(-2).tools, []);
     const last = requests.at(-4);
     assert.equal(last.model, "fixture");
-    assert.equal(last.reasoning.effort, "high");
+    assert.deepEqual(last.reasoning,{effort:'high',summary:'auto'});
     assert.ok(last.input.some(item => item.content?.[0]?.text?.includes("line one\nline two")));
     assert.ok(last.input.some(item => item.content?.[0]?.text?.includes("STREAM_SUCCESS")));
   }
@@ -413,13 +425,14 @@ try {
   fs.mkdirSync(outside);
   fs.writeFileSync(path.join(outside,"not-a-project-file"), key);
   fs.symlinkSync(outside, path.join(project,"alias"), "junction");
+  answer(call("snapshot_probe", "true"));
   answer(reply("snapshot test"));
   await run([...flags,"-p","ignore junction"]);
   for (const name of fs.readdirSync(home, {recursive: true})) {
     const f = path.join(home, name);
     if (fs.statSync(f).isFile()) assert.ok(!read(f).includes(key), name);
   }
-  // The writer holds the lock for this entire exchange. Bash must be able to
+  // The writer holds the lock throughout tool execution. Bash must be able to
   // read the published before checkpoint, never a partial after checkpoint.
   answer(call("ws_probe", "fh-history snapshots --session current --json && printf evidence > observed.txt"));
   answer(reply("workspace probe verified"));

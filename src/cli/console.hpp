@@ -16,34 +16,37 @@ enum class Ink;
 struct Palette;
 const wchar_t* titanium_ink(Ink ink);
 
-// Own a single transient row below the cursor. Never put control sequences
-// from the provider, tool output, or user input into the console stream.
+struct PromptStatus {
+    std::string model, effort, project, branch, mode, usage, outcome;
+    int64_t context = 0;
+    bool failed = false, followup = false;
+};
+
+// Share the bottom status line with the editor. Activity occupies the row
+// above it; neither belongs to the scrolling transcript.
 class Footer {
     bool enabled_, color_;
     std::mutex mutex_;
     std::condition_variable_any wake_;
     std::wstring label_;
-    short row_ = -1;
+    PromptStatus status_;
+    int row_ = -1, bottom_ = -1, width_ = 0;
     unsigned frame_ = 0;
     std::chrono::steady_clock::time_point started_;
     bool busy_ = false;
     std::jthread worker_;
-    void paint(bool clear);
+    void paint(bool force = false);
+    void erase();
 public:
     Footer(bool enabled, bool color);
     ~Footer();
-    void show(const std::string& label, bool busy = false);
+    void show(const PromptStatus& status, const std::string& label, bool busy = false);
+    void before_text(std::string_view text);
     void hide();
 };
 
 int browse(const std::string& title, const std::vector<std::string>& rows,
            int selected, std::stop_token stop);
-
-struct PromptStatus {
-    std::string model, effort, project, branch, mode, usage, outcome;
-    int64_t context = 0, trim = 0;
-    bool failed = false, followup = false;
-};
 
 // Own the output mode only while the interactive editor is active.
 class ConsoleStyle {

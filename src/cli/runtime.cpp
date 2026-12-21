@@ -12,13 +12,12 @@ fs::path project_instruction_file(const fs::path& cwd) {
     return {};
 }
 
-std::string describe_runtime(const Options& o, const Args& args, const fs::path& cwd,
-                             std::string_view recall, int64_t trim) {
+std::string describe_runtime(const Options& o, const Args& args, const fs::path& cwd) {
     const bool fresh = o.session.empty();
     const bool progress = request_prompt(o).progress;
     const bool standard = fresh || o.instructions == freehand_prompt(o.session, o.api);
     const auto source = o.control_window ? "fixed control (read-only)" :
-        standard ? "Microsoft FreeHand 6c7f58f (base)" : "saved (legacy or custom)";
+        standard ? "Microsoft FreeHand 200c7d9586 (base)" : "saved (legacy or custom)";
     std::string prefix = "none (follow-up; prior context retained)";
     if (fresh) {
         prefix = "off";
@@ -32,15 +31,12 @@ std::string describe_runtime(const Options& o, const Args& args, const fs::path&
     }
     return std::format("Runtime: {} | {} | {}\nSystem prompt: {}\n"
         "Transcript: {} | Tool: Git Bash{}{}\nFirst-message prefix: {}\n"
-        "Auto-trim: {} | Memory recall: {} | Workspace snapshots: {}\n"
-        "Host progress reminders: {} | Verbosity: {} | Summaries: {} | Meter: {}\n"
-        "Host: action timings and terminal rendering | Workers and /improve: explicit only\n",
+        "Workspace snapshots: {} | Progress reminders: {} | Summaries: {} | Meter: {}\n",
         fresh ? "new session preview" : utf8(o.session.filename()), o.paper ? "paper" : "development", o.api,
         source, o.control_window ? "fixed" : o.paper ? "editable native array" : "editable items object",
         o.paper ? "" : " + description", o.control_window ? " + view_image" : "", prefix,
-        !o.paper && trim > 0 ? std::to_string(trim) + " tokens" : "off", o.paper ? "off" : recall,
-        !o.paper && !args.no_snapshots ? "on" : "off", progress ? "on" : "off",
-        progress ? o.verbosity : "off", o.control_window ? "90% control" : "manual",
+        !o.paper && !args.no_snapshots ? "before first command" : "off", progress ? "on" : "off",
+        o.control_window ? "90% control" : "manual + overflow recovery",
         o.control_window ? "host only" : "model-visible");
 }
 

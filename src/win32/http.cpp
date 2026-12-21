@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cmath>
 #include <condition_variable>
 #include <mutex>
 
@@ -102,22 +104,24 @@ Reply query_headers(HINTERNET request) {
     if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_TYPE, nullptr, mime, &size, nullptr))
         head.json = _wcsnicmp(mime, L"application/json", 16) == 0;
     if (code >= 400) {
-        DWORD seconds{};
-        size = sizeof(seconds);
-        if (WinHttpQueryHeaders(request, WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER, nullptr,
-                                &seconds, &size, nullptr)) {
-            head.retry_after_s = seconds;
-        } else {
+        // WinHTTP's numeric query can fail for Retry-After. Read the actual header:
+        // like FreeHand providers._retry_after, accept seconds (including fractional)
+        // or an HTTP date. Distinguish an explicit zero from no server advice.
+        wchar_t raw[128]{};
+        size = sizeof(raw);
+        if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, L"Retry-After", raw, &size, nullptr)) {
+            auto value = narrow(raw);
+            double seconds{};
+            auto [end, error] = std::from_chars(value.data(), value.data()+value.size(), seconds);
             SYSTEMTIME retry{};
-            size = sizeof(retry);
             FILETIME then{}, now{};
-            if (WinHttpQueryHeaders(request, WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_SYSTEMTIME,
-                                    nullptr, &retry, &size, nullptr) && SystemTimeToFileTime(&retry, &then)) {
+            if (error == std::errc{} && end == value.data()+value.size() && std::isfinite(seconds)) {
+                head.retry_after_ms = static_cast<unsigned>(std::ceil(std::clamp(seconds, 0.0, 86400.0) * 1000));
+            } else if (WinHttpTimeToSystemTime(raw, &retry) && SystemTimeToFileTime(&retry, &then)) {
                 GetSystemTimeAsFileTime(&now);
                 auto ticks = [](FILETIME t) { return (uint64_t(t.dwHighDateTime) << 32) + t.dwLowDateTime; };
-                if (ticks(then) > ticks(now))
-                    head.retry_after_s = static_cast<unsigned>(std::min<uint64_t>(
-                        86400, (ticks(then) - ticks(now) + 9999999) / 10000000));
+                const auto left = ticks(then) > ticks(now) ? ticks(then) - ticks(now) : 0;
+                head.retry_after_ms = static_cast<unsigned>(std::min<uint64_t>(86400000, (left + 9999) / 10000));
             }
         }
     }

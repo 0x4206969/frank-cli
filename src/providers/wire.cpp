@@ -24,17 +24,36 @@ void add(Json& out, const std::string& role, Json block) {
     out.back().at("content").push_back(std::move(block));
 }
 
+// providers.py:to_responses uses json.dumps, including spaces after separators
+// and ASCII escapes. Pretty printing at indent zero puts a newline only at a
+// structural boundary; literal punctuation and escaped newlines stay intact.
+std::string anthropic_arguments(const Json& input) {
+    auto encoded = input.dump(0, ' ', true);
+    size_t out = 0;
+    for (char ch : encoded) {
+        if (ch != '\n') encoded[out++] = ch;
+        else if (out && encoded[out-1] == ',') encoded[out++] = ' ';
+    }
+    encoded.resize(out);
+    return encoded;
+}
+
 // A message from the editable file is data, never a request to execute a tool.
 Json call(const Json& id, const Json& name, const Json& args) {
     return {{"type", "function_call"}, {"call_id", id}, {"name", name}, {"arguments", args}};
 }
 } // namespace
 
-Json messages(std::string_view api, const Json& input) {
-    if (api == "responses") return input;
+Json messages(std::string_view api, const Json& input, std::vector<size_t>* starts) {
+    if (starts) starts->clear();
+    if (api == "responses") {
+        if (starts) for (size_t i = 0; i < input.size(); ++i) starts->push_back(i);
+        return input;
+    }
     bool anthropic = api == "anthropic";
     Json out = Json::array();
-    for (const auto& item : input) {
+    for (size_t i = 0; i < input.size(); ++i) {
+        const auto& item = input[i];
         const auto kind = item.value("type", "message");
         if (kind == "function_call_output") {
             if (anthropic) add(out, "user", {{"type", "tool_result"}, {"tool_use_id", item.at("call_id")},
@@ -66,6 +85,7 @@ Json messages(std::string_view api, const Json& input) {
                 } else add(out, role, {{"type", "text"}, {"text", part.at("text")}});
             }
         } else throw ProviderError("history_rejected", "Unsupported provider message.");
+        if (starts) starts->resize(out.size(), i);
     }
     return out;
 }
@@ -102,7 +122,7 @@ Json items(std::string_view api, const Json& input) {
             else if (block.at("type") == "tool_result" && role == "user")
                 out.push_back({{"type", "function_call_output"}, {"call_id", block.at("tool_use_id")}, {"output", block.at("content")}});
             else if (block.at("type") == "tool_use" && role == "assistant")
-                out.push_back(call(block.at("id"), block.at("name"), block.at("input").dump()));
+                out.push_back(call(block.at("id"), block.at("name"), anthropic_arguments(block.at("input"))));
             else if ((block.at("type") == "thinking" || block.at("type") == "redacted_thinking") && role == "assistant")
                 out.push_back({{"type", "provider_block"}, {"block", block}});
             else return nullptr;
@@ -133,14 +153,26 @@ Json request(std::string_view api, const Json& body) {
     }
     if (api == "anthropic") {
         result["system"] = body.at("instructions");
-        result["max_tokens"] = 32000;
+        // Mirror runtime/providers.py:Anthropic.params for older Claude models.
+        const auto& model = body.at("model").get_ref<const std::string&>();
+        const auto at = model.find("claude-");
+        const auto name = at == model.npos ? std::string_view{} : std::string_view(model).substr(at);
+        bool old = false;
+        for (auto prefix : {"claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-5", "claude-opus-4-1",
+                            "claude-opus-4-0", "claude-sonnet-4-0", "claude-3"})
+            if (name.starts_with(prefix)) old = true;
+        result["max_tokens"] = body.value("max_output_tokens", old ? 64000 : 128000);
         result["cache_control"] = {{"type", "ephemeral"}};
-        if (body.contains("reasoning") && body.at("reasoning").at("effort") != "none") {
-            result["thinking"] = {{"type","adaptive"}};
-            result["output_config"] = body.at("reasoning");
+        if (!old && body.contains("reasoning")) {
+            if (body.at("reasoning").at("effort") == "none") result["thinking"] = {{"type", "disabled"}};
+            else {
+                result["thinking"] = {{"type","adaptive"}};
+                result["output_config"] = body.at("reasoning");
+            }
         }
     } else {
         result["messages"].insert(result["messages"].begin(), Json{{"role","system"}, {"content", body.at("instructions")}});
+        if (body.contains("max_output_tokens")) result["max_completion_tokens"] = body.at("max_output_tokens");
         if (body.contains("reasoning")) result["reasoning_effort"] = body.at("reasoning").at("effort");
     }
     return result;
@@ -151,13 +183,14 @@ Json response(std::string_view api, const Json& result) {
     const auto& choice = anthropic ? result : result.at("choices").at(0);
     const auto& msg = anthropic ? choice : choice.at("message");
     auto reason = choice.at(anthropic ? "stop_reason" : "finish_reason").get<std::string>();
-    if (reason == "refusal" || reason == "content_filter" || !msg.value("refusal", Json{}).is_null())
-        throw ProviderError("refusal", "The provider declined this request.");
+    // Refusals are billable responses, not transport failures. Account first,
+    // and never forward any tool calls accompanying a refusal to the agent.
+    const bool refused = reason == "refusal" || reason == "content_filter" || !msg.value("refusal", Json{}).is_null();
     bool incomplete = reason == "length" || reason == "max_tokens";
-    if (msg.at("role") != "assistant" || (!incomplete && reason != "stop" && reason != "end_turn" &&
+    if (msg.at("role") != "assistant" || (!refused && !incomplete && reason != "stop" && reason != "end_turn" &&
         reason != "tool_calls" && reason != "tool_use" && reason != "stop_sequence"))
         throw ProviderError("error", "Unexpected provider completion state.");
-    auto output = items(api, Json::array({msg}));
+    auto output = refused ? Json::array({{{"type", "refusal"}}}) : items(api, Json::array({msg}));
     if (!output.is_array()) throw ProviderError("error", "Unsupported assistant content.");
     Json usage = Json::object();
     if (result.contains("usage") && result.at("usage").is_object()) {
@@ -167,7 +200,9 @@ Json response(std::string_view api, const Json& result) {
             usage = {{"input_tokens", u.at("input_tokens").get<int64_t>() + read + write}, {"output_tokens", u.at("output_tokens")},
                      {"input_tokens_details", {{"cached_tokens", read}, {"cache_write_tokens", write}}}};
         } else usage = {{"input_tokens", u.at("prompt_tokens")}, {"output_tokens", u.at("completion_tokens")},
-                        {"input_tokens_details", u.value("prompt_tokens_details", Json::object())}};
+                        {"input_tokens_details", u.value("prompt_tokens_details", Json::object())},
+                        {"output_tokens_details", u.value("completion_tokens_details", Json::object())}};
+        if (u.contains("cost_usd")) usage["cost_usd"] = u.at("cost_usd");
     }
     return {{"status", incomplete ? "incomplete" : "completed"}, {"output", std::move(output)}, {"usage", usage}};
 }

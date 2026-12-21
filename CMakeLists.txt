@@ -43,7 +43,9 @@ add_library(fhcore STATIC
     src/core/agent_loop.cpp
     src/core/interactive.cpp
     src/core/context.cpp
+    src/core/compaction.cpp
     src/core/meter.cpp
+    src/core/pricing.cpp
     src/core/timeline.cpp
     src/core/session_store.cpp
     src/providers/responses.cpp
@@ -85,6 +87,8 @@ if(BUILD_TESTING)
   set_tests_properties(parallel_workers PROPERTIES TIMEOUT 65)
   add_test(NAME paper_protocol COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/paper.mjs" "$<TARGET_FILE:fhwin>")
   set_tests_properties(paper_protocol PROPERTIES TIMEOUT 90)
+  add_executable(fh_runtime_probe tests/runtime_probe.cpp)
+  target_link_libraries(fh_runtime_probe PRIVATE fhcore)
   add_executable(fh_workspace_probe tests/workspace_probe.cpp)
   target_link_libraries(fh_workspace_probe PRIVATE fhcore)
   add_test(NAME workspace_v2_benchmark COMMAND "${NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/workspace-v2.mjs"
@@ -108,7 +112,7 @@ if(BUILD_TESTING)
 endif()
 
 install(TARGETS fhwin RUNTIME DESTINATION .)
-install(FILES src/prompts/Microsoft-FreeHand-LICENSE.txt README.md parallel.ps1 install.ps1 DESTINATION .)
+install(FILES src/prompts/Microsoft-FreeHand-LICENSE.txt src/prompts/pi-mono-LICENSE.txt README.md parallel.ps1 install.ps1 DESTINATION .)
 # The offline coding planner and standalone grader share the same task catalog.
 install(FILES tests/coding-tasks.mjs tests/compare-runtime.md DESTINATION tests)
 install(DIRECTORY research DESTINATION . FILES_MATCHING PATTERN "*.py" PATTERN "*.md" PATTERN "requirements.txt" PATTERN "__pycache__" EXCLUDE)

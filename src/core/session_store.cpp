@@ -130,7 +130,8 @@ class Session final : public ISessionStore {
         const auto note = "Loaded edited transcript.json (" + std::to_string(before) + " to " +
             std::to_string(kept) + " items, " + std::to_string(before_bytes) + " to " + std::to_string(after_bytes) +
             " bytes; " + std::to_string(tail) + " active items retained). Snapshot: " + id;
-        if (native_.empty()) edit.push_back(message("developer", note));
+        // Compaction replaces exactly the prefix. Keep snapshot IDs in the UI event only.
+        if (native_.empty() && reason != "compact" && reason != "repair") edit.push_back(message("developer", note));
         items_ = std::move(edit);
         prefix_ = kept;
         dirty_ = true;

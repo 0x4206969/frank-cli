@@ -15,16 +15,22 @@ struct Options {
     int timeout_s = 120;
     std::optional<Prices> prices;
     std::optional<Prices> long_prices;
+    int64_t long_above = 272'000;
     std::optional<double> max_cost;
     std::string api = "responses";
     bool paper = false;
+    // Fresh headless trials start before loading config, provider and session state.
+    std::optional<std::chrono::steady_clock::time_point> paper_start;
     int64_t control_window = 0; // Appendix E: headless Responses-only ablation.
     bool interactive = false;
     bool chatgpt = false;
-    std::string thinking = "default";
-    std::string verbosity = "normal";
-    int64_t auto_trim_tokens = 0;
+    std::string thinking = "high";
 };
+std::string base_model(std::string_view model);
+void apply_model_prices(Options& opts);
+Json tool_specs(std::string_view user, bool interactive);
+std::string truncate_middle(std::string text, size_t limit, std::string_view path);
+void configure_request(Json& request, const Options& opts);
 struct Result {
     std::string status, summary;
     int exit_code() const {
@@ -40,7 +46,7 @@ class Meter {
     int64_t previous_ms_;
 public:
     Meter(Json& meta, const Options& opts, Clock::time_point now);
-    void account(const Json& usage);
+    void account(const Json& usage, bool summary = false);
     void update(Clock::time_point now);
     std::string line() const;
     std::string budget_stop() const;
@@ -50,6 +56,6 @@ Json message(std::string_view role, std::string_view text);
 class Workspace;
 Result submit(const Options& opts, std::string text, ISessionStore& store, IProvider& provider,
               IShell& shell, std::stop_token stop, const Sink& emit,
-              const std::function<void(std::string_view)>& on_reply = {}, Workspace* workspace = nullptr,
-              const std::function<std::string()>& retrieve = {});
+              const std::function<void(std::string_view)>& on_reply = {},
+              const std::function<Workspace&()>& open_workspace = {});
 } // namespace fh

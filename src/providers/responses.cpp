@@ -1,4 +1,5 @@
 #include "providers/responses.hpp"
+#include "core/compaction.hpp"
 #include "providers/wire.hpp"
 #include "win32/http.hpp"
 
@@ -6,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <random>
 
 namespace fh::responses {
 namespace {
@@ -19,6 +21,34 @@ std::string lower(std::string text) {
     for (char& ch : text)
         if ('A' <= ch && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
     return text;
+}
+
+// runtime/agent.py:NON_RETRYABLE_CODES at 200c7d9586. Retry-After cannot fix these.
+bool terminal_error(const Json& error) {
+    static constexpr std::string_view codes[] = {
+        "authentication_error",
+        "billing_hard_limit_reached",
+        "chatpass_v2_invalid_authorization_context",
+        "chatpass_v2_scope_not_authorized",
+        "content_policy_violation",
+        "context_length_exceeded",
+        "insufficient_quota",
+        "invalid_api_key",
+        "invalid_prompt",
+        "invalid_request_error",
+        "model_not_found",
+        "permission_error",
+        "quota_exceeded",
+        "subscription_sharing_invalid_user",
+        "subscription_sharing_route_not_supported",
+        "subscription_sharing_unsupported_capability",
+        "subscription_sharing_usage_limit_exceeded",
+        "subscription_sharing_user_not_eligible",
+        "usage_limit_reached",
+    };
+    auto code = field(error, "code");
+    if (code.empty()) code = field(error, "type");
+    return std::ranges::find(codes, lower(code)) != std::end(codes);
 }
 
 [[noreturn]] void malformed() {
@@ -59,13 +89,29 @@ ProviderError classify_error(unsigned status, const Json& error) {
         return {"plan_unavailable", "ChatGPT plan usage is not authorized. Check /status and /login."};
     if (code == "subscription_sharing_unsupported_capability" || code == "subscription_sharing_route_not_supported")
         return {"plan_unavailable", "This request is unsupported with ChatGPT plan usage."};
-    if (code == "context_length_exceeded" || reason.find("maximum context length") != std::string::npos)
-        return {"context_full", "The model context is full. Shorten transcript.json and resume."};
     if (code == "content_policy_violation" || code == "content_filter" ||
         code == "safety_violation" || code == "refusal")
         return {"refusal", "The provider declined this request."};
+    if (status == 400 || status == 422 || status == 200 || status == 413) {
+        auto mentions = [&](std::string_view text) { return reason.find(text) != reason.npos; };
+        // Bad settings are not corrupt history. Never spend a summary or drop
+        // attachments because the endpoint does not accept an effort level.
+        if (param.starts_with("reasoning.") || param == "reasoning_effort" || mentions("effort"))
+            return {"error", "Provider rejected the reasoning configuration."};
+        if (compaction::overflow(status, code, reason))
+            return {"context_full", "The model context is full. Shorten transcript.json and resume."};
+        if (code == "invalid_image" || code == "invalid_image_format" || code == "image_too_large" ||
+            mentions("invalid image") || mentions("image input is not supported") ||
+            mentions("does not support image") || mentions("image is too large"))
+            return {"image_rejected", "Provider rejected an attached image."};
+        if (code == "invalid_encrypted_content" || mentions("encrypted_content") ||
+            mentions("invalid signature in thinking") || mentions("invalid thinking signature") ||
+            mentions("invalid thought signature"))
+            return {"reasoning_rejected", "Provider rejected an earlier reasoning item."};
+    }
     if ((status == 400 || status == 422 || status == 200) &&
-        (param == "input" || param.starts_with("input[") || param.starts_with("input.") ||
+        (param == "input" || param == "messages" || param.starts_with("messages[") ||
+         param.starts_with("messages.") || reason.starts_with("messages.") || param.starts_with("input[") || param.starts_with("input.") ||
          reason.find("input[") != std::string::npos || reason.find("no tool call found") != std::string::npos ||
          reason.find("no tool output found") != std::string::npos ||
          reason.find("function_call_output") != std::string::npos))
@@ -157,7 +203,7 @@ void Stream::dispatch() {
         validate(response);
         const auto& output = response.at("output");
         if (refusal_ && std::none_of(output.begin(), output.end(), refusal_item))
-            throw ProviderError("refusal", "The provider declined this request.");
+            response["output"] = Json::array({{{"type", "refusal"}}});
         result_ = std::move(response);
     }
 }
@@ -172,17 +218,23 @@ namespace {
 class Provider final : public IProvider {
     http::Client client_;
     std::string api_;
+    bool paper_;
+    static auto& rng() {
+        static thread_local std::mt19937 engine(std::random_device{}());
+        return engine;
+    }
 
 public:
-    Provider(std::string base, std::string key, std::string api)
+    Provider(std::string base, std::string key, std::string api, bool paper)
         : client_(std::move(base), std::move(key), api == "anthropic" ? http::Operation::messages :
-          api == "chat" ? http::Operation::chat : http::Operation::responses), api_(std::move(api)) {}
+          api == "chat" ? http::Operation::chat : http::Operation::responses), api_(std::move(api)), paper_(paper) {}
 
     Json respond(const Json& request, std::stop_token stop, const Sink& emit) override {
         const auto body = api_ == "responses" ? request.dump() : wire::request(api_, request).dump();
         constexpr std::size_t max_reply = 64 * 1024 * 1024, max_error = 128 * 1024;
         for (unsigned attempt = 0;; ++attempt) {
             unsigned delay_ms = 500u << attempt, retry_status = 0;
+            std::optional<unsigned> advised_ms;
             Stream stream(emit);
             std::string buffered;
             std::size_t received = 0;
@@ -211,18 +263,25 @@ public:
                 auto payload = Json::parse(buffered, nullptr, false);
                 const auto& error = payload.contains("error") ? payload.at("error") : payload;
                 auto failure = classify_error(reply.status, error);
-                if (api_ != "responses" && (reply.status == 400 || reply.status == 422) && failure.code == "error")
-                    throw ProviderError("history_rejected", "Provider rejected request messages.");
                 const bool transient = reply.status == 408 || reply.status == 429 || reply.status == 500 ||
                                        reply.status == 502 || reply.status == 503 || reply.status == 504;
-                if (!transient || attempt >= 2 || failure.code != "error" ||
-                    field(error, "code") == "insufficient_quota" || reply.retry_after_s > 30)
+                if (!transient || attempt >= 4 || failure.code != "error" ||
+                    terminal_error(error) || reply.retry_after_ms.value_or(0) > 30000)
                     throw failure;
                 retry_status = reply.status;
-                delay_ms = std::max(delay_ms, reply.retry_after_s * 1000);
+                advised_ms = reply.retry_after_ms;
             } catch (const http::TransientError&) {
                 if (received || attempt >= 2) throw;
             }
+            if (paper_) {
+                // agent.py:retry_delay uses 200 ms exponential delays with ±10% jitter;
+                // explicit server advice replaces the delay instead of setting a floor.
+                if (advised_ms) delay_ms = *advised_ms;
+                else {
+                    const unsigned base = 200u << attempt;
+                    delay_ms = std::uniform_int_distribution<unsigned>(base - base/10, base + base/10)(rng());
+                }
+            } else delay_ms = std::max(delay_ms, advised_ms.value_or(0));
             if (emit) emit({{"type", "retry"}, {"attempt", attempt + 1}, {"delay_ms", delay_ms}, {"http_status", retry_status}});
             std::mutex mutex;
             std::unique_lock lock(mutex);
@@ -237,7 +296,7 @@ public:
 } // namespace fh::responses
 
 namespace fh {
-std::unique_ptr<IProvider> make_provider(std::string api_base, std::string api_key, std::string api) {
-    return std::make_unique<responses::Provider>(std::move(api_base), std::move(api_key), std::move(api));
+std::unique_ptr<IProvider> make_provider(std::string api_base, std::string api_key, std::string api, bool paper) {
+    return std::make_unique<responses::Provider>(std::move(api_base), std::move(api_key), std::move(api), paper);
 }
 } // namespace fh

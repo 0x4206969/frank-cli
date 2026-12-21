@@ -29,15 +29,6 @@ RequestPrompt request_prompt(const Options& opts) {
                              : opts.instructions != freehand_prompt(opts.session, opts.api)) return result;
     result.progress = true;
     result.instructions += interactive;
-    // Normal mode is exactly upstream; other modes only customize the final report.
-    if (opts.verbosity == "concise")
-        result.instructions += "\nKeep final answers brief: lead with the result and any important caveats.\n";
-    else if (opts.verbosity == "detailed")
-        result.instructions += "\nGive detailed final answers. Explain what changed, why, how it was verified, and any remaining limitations.\n";
-    else if (opts.verbosity == "engineering")
-        result.instructions += "\nFor development tasks, finish with an engineering report. Lead with the outcome, then cover the cause, "
-            "key files and changes, tradeoffs, tests, measured performance, limitations, and deployment or Git status where relevant. "
-            "Distinguish measurements from estimates and mention any useful next step. Skip irrelevant sections.\n";
     return result;
 }
 

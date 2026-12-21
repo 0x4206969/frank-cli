@@ -50,8 +50,12 @@ TEST_CASE("A proposed function call alone cannot complete a Responses stream") {
     }
     SECTION("refusal supersedes calls") {
         stream.feed("event: response.refusal.delta\ndata: {\"delta\":\"declined\"}\n\n");
-        CHECK_THROWS_AS(stream.feed("event: response.completed\ndata: {\"response\":{\"status\":\"completed\"}}\n\n"),
-                        ProviderError);
+        REQUIRE(stream.feed("event: response.completed\ndata: {\"response\":{\"status\":\"completed\","
+                            "\"usage\":{\"output_tokens\":10}}}\n\n"));
+        auto refusal = stream.finish();
+        REQUIRE(refusal["output"].size() == 1);
+        CHECK(refusal["output"][0]["type"] == "refusal");
+        CHECK(refusal["usage"]["output_tokens"] == 10);
     }
     SECTION("mismatched terminal status") {
         CHECK_THROWS_AS(stream.feed("event: response.completed\ndata: {\"response\":{\"status\":\"failed\"}}\n\n"),
@@ -77,6 +81,11 @@ TEST_CASE("Only history-specific provider failures report history rejection") {
     CHECK(classify_error(400, {{"param", "reasoning.effort"}}).code == "error");
     CHECK(classify_error(400, {{"code", "context_length_exceeded"}, {"param", "input"}}).code == "context_full");
     CHECK(classify_error(400, {{"code", "content_policy_violation"}}).code == "refusal");
+    CHECK(classify_error(400, {{"message","prompt is too long"}}).code == "context_full");
+    CHECK(classify_error(400, {{"param","input"}, {"message","unsupported reasoning effort"}}).code == "error");
+    CHECK(classify_error(422, {{"code","invalid_image"}}).code == "image_rejected");
+    CHECK(classify_error(400, {{"code","invalid_encrypted_content"}}).code == "reasoning_rejected");
+    CHECK(classify_error(403, {{"message","invalid image"}}).code == "error");
     auto error = classify_error(401, {{"message", "provider echoed fake_example_token"}});
     CHECK(std::string(error.what()).find("fake_example_token") == std::string::npos);
 }

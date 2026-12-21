@@ -287,7 +287,6 @@ bool confirm_trust(const fs::path& home, const fs::path& cwd) {
 
 constexpr auto commands = R"(  /model [ID]           Choose a model; /model default clears the override
   /thinking [LEVEL]     default, none, minimal, low, medium, high, xhigh
-  /verbosity [LEVEL]    concise, normal (Microsoft default), detailed, engineering
   /persist on|off       Remember this project's session across launches
   /new                  Start fresh without deleting previous sessions
   /prompt [migrate]     Inspect instructions or explicitly adopt the base prompt
@@ -295,7 +294,6 @@ constexpr auto commands = R"(  /model [ID]           Choose a model; /model defa
   /context [stats]      Context sizes, edit status and potential savings
   /context trim         Shorten older large tool outputs locally
   /context compact      Summarize older exchanges using the provider
-  /context auto N|off   Optional local trim at N provider input tokens
   /context edit         Open the live transcript in Notepad
   /context snapshot     Save the current working context
   /context recall ID N  Restore one trimmed output by snapshot and item index
@@ -313,14 +311,13 @@ constexpr auto commands = R"(  /model [ID]           Choose a model; /model defa
   /performance           Session action totals and slowest steps
   /browse [sessions|diff|tools]  Filter, scroll and select; default conversation
   /theme titanium|violet|contrast  Project terminal palette
-  /memory                Project notes, search and opt-in recall
+  /memory                Local notes and search
   /history search WORDS  Search project conversations locally
   /history [N]          List exchanges or read exchange N
   /handoff              Show latest saved task and result
   /sessions  /resume ID List or select project conversations
   /update [status|restart|rollback]  Build, test and switch local versions
   /update evaluate|accept  Measure a candidate or select an eligible proposal
-  /improve GOAL          Request a change here, then offer a measured evaluation
   /restart [fhwin.exe]  Relaunch this session, optionally with a trusted new build
   /timeline [all]        Show last submission or the whole session
   /timeline live|brief|off  Show every step, key actions, or no live timings
@@ -501,15 +498,13 @@ int run(Args& a, std::string& id) {
     prompt.outcome = "● Ready";
     std::string operation;
     Json prefs = a.interactive ? project_preferences(a, cwd) : Json::object();
-    const std::vector<std::string> verbosity_levels{"concise", "normal", "detailed", "engineering"};
-    auto verbosity = prefs.value("verbosity", "normal");
     theme = prefs.value("theme","default");
     if (ui && theme == "default") theme = "titanium";
     style.theme(theme);
     bool persistent = a.persistent || prefs.value("persistent", false);
     bool expanded = false;
     bool auto_resume = false;
-    std::string last_tool, recall = "off";
+    std::string last_tool;
     if (a.interactive) {
         if (!a.fresh && !a.cont && a.resume.empty() && persistent) {
             a.resume = prefs.value("session", "");
@@ -554,7 +549,7 @@ int run(Args& a, std::string& id) {
         auto display = store ? DisplaySettings{cfg.opts.model, cfg.opts.thinking, cfg.opts.chatgpt} : display_settings(a);
         auto model = !store && (a.cont || !a.resume.empty()) ? a.flags.value("model", "session model") : display.model;
         auto effort = display.thinking;
-        auto label = model + " / " + effort + (persistent ? " | persist" : "") + (recall == "off" ? "" : " | memory " + recall) + (branch.empty() ? "" : " | git " + branch);
+        auto label = model + " / " + effort + (persistent ? " | persist" : "") + (branch.empty() ? "" : " | git " + branch);
         if (!store) return label + (a.cont || !a.resume.empty() ? " | resume" : " | new") + " | /help";
         auto& m = store->meta();
         label += std::format(" | {} tok | ctx {}", m.value("input_tokens", 0LL) + m.value("output_tokens", 0LL),
@@ -563,6 +558,15 @@ int run(Args& a, std::string& id) {
         else if (m.value("cost_known", false)) label += std::format(" | ~${:.4f}", m.value("cost_usd", 0.0));
         else label += " | $ ?";
         return label;
+    };
+    auto update_usage = [&] {
+        if (store) {
+            auto& m = store->meta();
+            prompt.context = m.value("last_context_tokens",0LL);
+            prompt.usage = std::format("{} tok",m.value("input_tokens",0LL)+m.value("output_tokens",0LL));
+            if (cfg.opts.chatgpt) prompt.usage += " · plan";
+            else if (m.value("cost_known",false)) prompt.usage += std::format(" · ${:.4f}",m.value("cost_usd",0.0));
+        }
     };
     auto read_prompt = [&] {
         branch = branch_label();
@@ -573,18 +577,10 @@ int run(Args& a, std::string& id) {
         prompt.branch = branch;
         prompt.mode = resuming ? "resume" : "";
         if (persistent) prompt.mode += " persist";
-        if (recall != "off") prompt.mode += " memory " + recall;
         prompt.context = 0;
-        prompt.trim = prefs.value("auto_trim_tokens", 0LL);
         prompt.usage.clear();
         prompt.followup = store || resuming;
-        if (store) {
-            auto& m = store->meta();
-            prompt.context = m.value("last_context_tokens",0LL);
-            prompt.usage = std::format("{} tok",m.value("input_tokens",0LL)+m.value("output_tokens",0LL));
-            if (cfg.opts.chatgpt) prompt.usage += " · plan";
-            else if (m.value("cost_known",false)) prompt.usage += std::format(" · ${:.4f}",m.value("cost_usd",0.0));
-        }
+        update_usage();
         auto task = editor.read(interrupts.token(),style,prompt);
         prompt.outcome = "● Ready";
         prompt.failed = false;
@@ -594,7 +590,27 @@ int run(Args& a, std::string& id) {
         if (last_tool.empty()) { write("No tool result yet.\n", true, Ink::muted); return; }
         render_tool(last_tool, [&](std::string_view text, Ink ink) { write(std::string(text), true, ink); });
     };
-    TerminalReply reply([](std::string_view span, Ink ink) { write(std::string(span), false, ink); }, live && colors());
+    // Markdown can split a single delta into dozens of tiny spans. Coalesce
+    // adjacent runs before touching the dock, without delaying the next delta.
+    std::string runText;
+    Ink runInk = Ink::normal;
+    bool afterTools = false;
+    auto flush_text = [&] {
+        if (runText.empty()) return;
+        if (afterTools) {
+            if (!runText.starts_with('\n')) runText.insert(0,1,'\n');
+            afterTools = false;
+        }
+        footer.before_text(runText);
+        write(std::move(runText),false,runInk);
+        runText.clear();
+    };
+    TerminalReply reply([&](std::string_view span, Ink ink) {
+        if (!ui) { write(std::string(span),false,ink); return; }
+        if (ink != runInk) flush_text();
+        runInk = ink;
+        runText += span;
+    }, live && colors());
     auto recap = [&](const SessionInfo& selected) {
         auto rows = history(selected.dir);
         std::vector<std::wstring> previous;
@@ -640,7 +656,7 @@ int run(Args& a, std::string& id) {
                 footer.hide();
                 write(timing_line(event), true, summary ? Ink::accent : Ink::muted);
             }
-            if (ui && (action == "backoff" || action == "prepare")) footer.show("Thinking | " + status(), true);
+            if (ui && (action == "backoff" || action == "prepare")) footer.show(prompt,"Thinking",true);
             return;
         }
         if (kind != "text" && kind != "tool_output") {
@@ -649,15 +665,23 @@ int run(Args& a, std::string& id) {
             append_log(info.dir / "log/journal.jsonl", record);
         }
         if (kind == "tool_output" && !a.json) return;
-        if (ui) footer.hide();
+        // Metadata-only events do not need a blank frame between activity
+        // and the editor. Keep the dock visible during finalization, too.
+        if (ui && kind == "meter") { update_usage(); return; }
+        if (ui && (kind == "workspace" || kind == "session")) return;
+        if (ui && kind != "text" && kind != "tool_start") footer.hide();
         if (a.json) write(encoded(event));
-        else if (kind == "text" && live) { streaming = true; reply.delta(event.at("text").get_ref<const std::string&>()); }
-        else if (kind == "workspace" && !ui) {
+        else if (kind == "text" && live) {
+            streaming = true;
+            reply.delta(event.at("text").get_ref<const std::string&>());
+            flush_text();
+        }
+        else if (kind == "workspace") {
             write(std::format("Workspace: {} files changed · {} excluded · before {}  /diff  /undo\n",
                  event.at("files").get<size_t>(), event.at("excluded").get<size_t>(),
                  event.at("snapshot").get<std::string>().substr(0,12)), true, Ink::accent);
         }
-        else if (kind == "session" && !ui) write("Session " + id + "\n", true, Ink::muted);
+        else if (kind == "session") write("Session " + id + "\n", true, Ink::muted);
         else if (kind == "tool_start") {
             auto desc = event.value("description", "");
             auto command = event.at("command").get<std::string>();
@@ -672,6 +696,7 @@ int run(Args& a, std::string& id) {
             last_tool = event.at("result").get<std::string>();
             if (ui) {
                 style.operation(operation,last_tool);
+                afterTools = true;
                 operation.clear();
                 if (expanded) tools();
             } else if (expanded) tools();
@@ -682,12 +707,12 @@ int run(Args& a, std::string& id) {
                 write("  " + exit + "  /tools last\n", true, exit.starts_with("[exit 0,") ? Ink::muted : Ink::warning);
             }
         } else if (kind == "retry") write("Retrying provider request…\n", true, Ink::warning);
-        else if (event.contains("message") && !(ui && kind == "meter")) write(event.at("message").get<std::string>() + "\n", true,
+        else if (event.contains("message")) write(event.at("message").get<std::string>() + "\n", true,
             kind == "meter" ? Ink::muted : Ink::warning);
         if (ui && store && kind != "session" && kind != "context_edit") {
-            if (kind == "tool_start") footer.show("Running · " + operation, true);
-            else if (kind == "text") footer.show("Writing | " + status());
-            else footer.show((kind == "retry" ? "Retry wait | " : "Thinking | ") + status(), true);
+            if (kind == "tool_start") footer.show(prompt,"Running · " + operation,true);
+            else if (kind == "text") footer.show(prompt,"Writing");
+            else footer.show(prompt,kind == "retry" ? "Retry wait" : "Thinking",true);
         }
     };
     if (a.interactive) {
@@ -718,21 +743,6 @@ int run(Args& a, std::string& id) {
             if (a.task.empty() || a.task == "/quit") return 0;
         }
         try {
-            const bool improving = a.interactive && (a.task == "/improve" || a.task.starts_with("/improve "));
-            if (improving) {
-                if (a.task.size() <= 9) throw std::invalid_argument("Use /improve GOAL in the fhwin source checkout.");
-                if (a.no_snapshots || a.flags.value("paper",false) || (store && cfg.opts.paper) || source_root() != cwd || !trusted(a.home,cwd))
-                    throw std::runtime_error("Use a trusted fhwin checkout with snapshots enabled outside paper mode.");
-                if (!store && (a.cont || !a.resume.empty()) &&
-                    Json::parse(read_file(select_session(a,cwd).dir / "config.json")).value("paper",false))
-                    throw std::invalid_argument("Start a normal session before /improve.");
-                write("Start an agent task to modify this checkout? Provider usage and host commands apply. Type yes: ",true,Ink::warning);
-                if (line() != "yes") continue;
-                a.task = "Improve the local fhwin source for this goal: " + a.task.substr(9) +
-                    "\nInspect the relevant benchmark and implementation. Make a focused change with regression tests. "
-                    "Do not weaken tests, change benchmark workloads, publish, activate or restart anything. "
-                    "Explain expected impact and tradeoffs. The host will offer a separate evaluation.";
-            }
             // Reserve terminal commands before touching model history, project trust or the shell.
             if (a.interactive && a.task.starts_with('/')) {
                 auto space = a.task.find(' ');
@@ -743,13 +753,10 @@ int run(Args& a, std::string& id) {
                 if (a.task == "/new") { fresh(); continue; }
                 if (cmd == "/prompt" || cmd == "/runtime") {
                     Options preview;
-                    if (!store) {
-                        preview = preview_runtime(a, cwd);
-                        preview.verbosity = verbosity;
-                    }
+                    if (!store) preview = preview_runtime(a, cwd);
                     auto& options = store ? cfg.opts : preview;
                     if (cmd == "/runtime" && arg.empty()) {
-                        write(describe_runtime(options, a, cwd, recall, prefs.value("auto_trim_tokens", 0LL)));
+                        write(describe_runtime(options, a, cwd));
                     } else if (cmd == "/prompt" && arg.empty()) {
                         write(options.session.empty() ? "Base template (path and image label resolved on creation):\n"
                                                       : "Session system instructions:\n", true, Ink::heading);
@@ -824,15 +831,7 @@ int run(Args& a, std::string& id) {
                     }
                 }
                 if (cmd == "/memory") {
-                    if (arg == "auto notes" || arg == "auto history" || arg == "auto off") {
-                        if (arg != "auto off") {
-                            write("Send matching local notes" + std::string(arg == "auto history" ? " and other project session excerpts" : "") +
-                                " to the provider on each request until exit? Type yes: ", true, Ink::warning);
-                            if (line() != "yes") continue;
-                        }
-                        recall = arg.substr(5);
-                    } else write(memory_command(a.home,cwd,arg));
-                    write("Automatic recall: " + recall + " (this process only)\n",true,Ink::muted);
+                    write(memory_command(a.home,cwd,arg));
                     continue;
                 }
                 if (cmd == "/history" && (arg == "search" || arg.starts_with("search "))) {
@@ -871,23 +870,6 @@ int run(Args& a, std::string& id) {
                     continue;
                 }
                 if (cmd == "/context") {
-                    if (arg == "auto" || arg.starts_with("auto ")) {
-                        if (arg.size() > 5) {
-                            int64_t threshold = 0;
-                            if (arg != "auto off") {
-                                auto end = arg.data()+arg.size();
-                                auto parsed = std::from_chars(arg.data()+5, end, threshold);
-                                if (parsed.ec != std::errc{} || parsed.ptr != end || threshold <= 0)
-                                    throw std::invalid_argument("Use /context auto TOKENS or /context auto off.");
-                            }
-                            prefs["auto_trim_tokens"] = threshold;
-                            save_preferences(a, cwd, prefs);
-                            if (store) cfg.opts.auto_trim_tokens = threshold;
-                        }
-                        auto threshold = prefs.value("auto_trim_tokens", 0LL);
-                        write("Automatic local trim: " + (threshold > 0 ? std::to_string(threshold) + " tokens" : "off") + "\n");
-                        continue;
-                    }
                     if (!store && !a.cont && a.resume.empty()) throw std::invalid_argument("Start a task or select a session with /resume ID.");
                     auto selected = store ? info : select_session(a, cwd);
                     if (arg.empty() || arg == "stats" || arg == "preview") {
@@ -896,7 +878,7 @@ int run(Args& a, std::string& id) {
                         if (arg == "preview") for (const auto& candidate : stats.at("candidates"))
                             write(std::format("  item {}: {} text bytes\n", candidate.at("index").get<size_t>(),
                                               candidate.at("text_bytes").get<size_t>()));
-                        write("  /context preview | trim | compact | edit | snapshot | history | restore ID | recall ID N | auto\n", true, Ink::muted);
+                        write("  /context preview | trim | compact | edit | snapshot | history | restore ID | recall ID N\n", true, Ink::muted);
                         continue;
                     }
                     if (arg == "history") {
@@ -906,7 +888,7 @@ int run(Args& a, std::string& id) {
                         continue;
                     }
                     if (arg != "trim" && arg != "compact" && arg != "edit" && arg != "snapshot" && !arg.starts_with("restore ") && !arg.starts_with("recall "))
-                        throw std::invalid_argument("Use /context stats, trim, compact, edit, snapshot, history, restore ID, or auto.");
+                        throw std::invalid_argument("Use /context stats, trim, compact, edit, snapshot, history, restore ID, or recall ID N.");
                     // A local operation on a resumed session needs the writer lock,
                     // not credentials, a shell, or permission to run commands.
                     std::unique_ptr<ISessionStore> temporary;
@@ -954,9 +936,9 @@ int run(Args& a, std::string& id) {
                         if (!store) {
                             temporary_settings = settings(a, selected.dir, true);
                             summary_provider = temporary_settings.opts.chatgpt ? plan_provider(a.home, temporary_settings.profile)
-                                : make_provider(temporary_settings.base, std::move(temporary_settings.api_key), temporary_settings.opts.api);
+                                : make_provider(temporary_settings.base, std::move(temporary_settings.api_key), temporary_settings.opts.api, temporary_settings.opts.paper);
                         }
-                        footer.show("Summarizing older context", true);
+                        footer.show(prompt,"Summarizing older context",true);
                         compact_context(active, store ? cfg.opts : temporary_settings.opts,
                             store ? *provider : *summary_provider, interrupts.token(), emit);
                         footer.hide();
@@ -1041,18 +1023,6 @@ int run(Args& a, std::string& id) {
                     write(std::string("Project persistence: ") + (persistent ? "on" : "off") + " (/persist on|off)\n", true);
                     continue;
                 }
-                if (cmd == "/verbosity") {
-                    if (arg.empty()) arg = choose(verbosity_levels, "Final answer detail: " + verbosity);
-                    if (arg.empty()) continue;
-                    if (std::find(verbosity_levels.begin(), verbosity_levels.end(), arg) == verbosity_levels.end())
-                        throw std::invalid_argument("Use /verbosity concise, normal, detailed or engineering.");
-                    prefs["verbosity"] = arg;
-                    save_preferences(a, cwd, prefs);
-                    verbosity = arg;
-                    if (store) cfg.opts.verbosity = arg;
-                    write("Verbosity: " + arg + " (standard interactive sessions)\n", true, Ink::accent);
-                    continue;
-                }
                 if (cmd == "/thinking") {
                     if (arg.empty()) arg = choose({"default", "none", "minimal", "low", "medium", "high", "xhigh"}, "Thinking effort");
                     if (arg.empty()) continue;
@@ -1103,10 +1073,8 @@ int run(Args& a, std::string& id) {
                 bool resume = a.cont || !a.resume.empty();
                 info = select_session(a, cwd);
                 cfg = settings(a, info.dir, resume);
-                cfg.opts.verbosity = verbosity;
-                cfg.opts.auto_trim_tokens = prefs.value("auto_trim_tokens", 0LL);
                 provider = cfg.opts.chatgpt ? plan_provider(a.home, cfg.profile)
-                                            : make_provider(cfg.base, std::move(cfg.api_key), cfg.opts.api);
+                                            : make_provider(cfg.base, std::move(cfg.api_key), cfg.opts.api, cfg.opts.paper);
                 shell = make_shell(cfg.bash, cwd, info.dir, cfg.key_env, a.direct_bash, !cfg.opts.paper && !a.no_snapshots);
                 if (!resume) {
                     auto first_task = (cfg.opts.paper || a.no_project_context) ? a.task : with_project_context(cwd, a.task, project_trusted);
@@ -1122,33 +1090,36 @@ int run(Args& a, std::string& id) {
                 store = std::move(opened);
                 if (persistent) { prefs["session"] = id; save_preferences(a, cwd, prefs); }
                 emit({{"type", "session"}, {"session", id}, {"directory", utf8(info.dir)}});
-                if (cfg.opts.chatgpt) write("Using ChatGPT plan  " + cfg.opts.model +
+                if (cfg.opts.chatgpt && !ui) write("Using ChatGPT plan  " + cfg.opts.model +
                     "  Manage usage at https://chatgpt.com/settings/usage\n", true);
             }
-            std::unique_ptr<Workspace> workspace;
-            if (!cfg.opts.paper && !a.no_snapshots) workspace = std::make_unique<Workspace>(a.home,cwd,id);
-            if (ui) { footer.hide(); footer.show("Thinking | " + status(), true); }
-            std::function<std::string()> retrieve;
-            if (recall != "off") retrieve = [&] {
-                try {
-                    auto refs = recall_memory(a.home,cwd,original_task,recall == "history",id);
-                    if (!refs.empty()) write("Memory: " + std::to_string(refs.size()) + " bytes of references\n", true, Ink::muted);
-                    return refs;
-                } catch (const std::exception&) {
-                    write("Memory unavailable; continuing without references.\n",true,Ink::warning);
-                    return std::string{};
-                }
-            };
+            std::optional<Workspace> workspace;
+            std::function<Workspace&()> open_workspace;
+            if (!cfg.opts.paper && !a.no_snapshots)
+                open_workspace = [&]() -> Workspace& { return workspace.emplace(a.home, cwd, id); };
+            if (ui) {
+                prompt.model = cfg.opts.model;
+                prompt.effort = cfg.opts.thinking;
+                update_usage();
+                footer.show(prompt,"Thinking",true);
+            }
             operation.clear();
+            afterTools = false;
             auto started = std::chrono::steady_clock::now();
             auto result = submit(cfg.opts, a.task, *store, *provider, *shell, interrupts.token(), emit,
-                [&](std::string_view text) { footer.hide(); if (live) reply.finish(text); flush_timings(); }, workspace.get(),retrieve);
-            footer.hide();
+                [&](std::string_view text) {
+                    if (live) reply.finish(text);
+                    flush_text();
+                    if (!deferred.empty()) footer.hide();
+                    flush_timings();
+                    if (ui && !text.empty()) footer.show(prompt,"Writing");
+                }, open_workspace);
             try { record_exchange(cfg, original_task, result, store->meta().value("turn", int64_t{}),
                                   workspace ? workspace->evidence() : Json(nullptr)); }
-            catch (const std::runtime_error&) { write("History archive write failed; session checkpoint retained.\n", true, Ink::warning); }
+            catch (const std::runtime_error&) { footer.hide(); write("History archive write failed; session checkpoint retained.\n", true, Ink::warning); }
             append_log(info.dir / "log/journal.jsonl", {{"type", "finish"}, {"status", result.status}, {"time_ms", unix_ms()}});
-            if (live && result.exit_code()) reply.finish();
+            footer.hide();
+            if (live && result.exit_code()) { reply.finish(); flush_text(); }
             flush_timings();
             if (!live || result.exit_code()) report(result, a.json, id);
             if (ui) {
@@ -1158,6 +1129,7 @@ int run(Args& a, std::string& id) {
                 if (workspace && workspace->evidence().contains("after")) {
                     auto count = workspace->evidence().at("changed_files").get<size_t>();
                     if (count) {
+                        write("\n",true);
                         try { style.changes(*workspace); }
                         catch (const std::exception&) {
                             write(std::format("{} files changed · /diff to inspect\n",count),true,Ink::warning);
@@ -1165,12 +1137,6 @@ int run(Args& a, std::string& id) {
                     }
                     if (workspace->skipped()) write(std::format("  {} excluded from snapshot · /snapshots\n",workspace->skipped()),true,Ink::muted);
                 }
-            }
-            if (improving && !result.exit_code()) {
-                a.task = "/update evaluate";
-                write("Run the modified local build scripts, tests and benchmark comparison? Type yes: ",true,Ink::warning);
-                if (line() == "yes") run_update(cwd,"Evaluate");
-                else write("Review /diff, then /update evaluate or /undo.\n",true);
             }
             if (!a.interactive || result.exit_code() == 130) return result.exit_code();
         } catch (const Cancelled&) {

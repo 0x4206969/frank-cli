@@ -6,6 +6,7 @@ namespace fh {
 // only to anchor the trace; all intervals share one monotonic origin.
 class Timeline {
     const Sink& emit_;
+    Json* paper_meta_;
     std::string id_;
     int64_t epoch_ms_;
     Clock::time_point origin_;
@@ -17,7 +18,7 @@ class Timeline {
     bool closed_ = false;
     int64_t offset() const;
 public:
-    explicit Timeline(const Sink& emit);
+    explicit Timeline(const Sink& emit, Json* paper_meta = nullptr, Clock::time_point origin = Clock::now());
     ~Timeline();
     int64_t turn = 0;
     unsigned request = 0;

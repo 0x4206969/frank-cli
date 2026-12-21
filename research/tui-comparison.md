@@ -33,6 +33,12 @@ Three parallel read-only reviews evaluated the existing code and design notes. T
 
 The native tests use a private Windows console. ConPTY probes used disposable homes and a synthetic resumed session. These checks cover character cells and key behavior, not pixel appearance, complex Unicode grapheme navigation or screen-reader usability. The HTML examples remain interaction sketches, not screenshots.
 
+## Keeping status separate from scrollback
+
+[Pi][pi] offers a fixed editor and status area in fullscreen mode. [Codex’s bottom pane](https://github.com/openai/codex/blob/main/codex-rs/tui/src/bottom_pane/mod.rs) keeps temporary activity and menus separate from conversation history. [prompt_toolkit](https://github.com/prompt-toolkit/python-prompt-toolkit/blob/main/src/prompt_toolkit/shortcuts/prompt.py) separates continuation prompts from the bottom toolbar.
+
+FreeHand keeps native scrollback, rather than switching the conversation to an alternate screen. The last visible row belongs to model and usage metadata. Above it, the prompt grows upward while editing; activity replaces the prompt while working. A submitted message has one marker, a two-cell continuation indent and whitespace separating it from the surrounding transcript. Adjacent runs of identical styling share a write within each provider delta, not across deltas. The original task, newlines and saved history are unchanged.
+
 ## One scenario for the next preview
 
 Write a two-line follow-up. Press **F2** on a turn with three commands, one failed. Select the failure, see the actual command, exit status and bounded output, not a guessed explanation. Close it and press **F3**. Review the saved file pair from that same turn, select lines, and add an editable note to the draft. Press **Esc**. The draft, prior cursor and selections survive view changes. Only an explicit submit sends anything. Without snapshots, the review says why it is unavailable; it never silently switches to the live directory.

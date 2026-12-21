@@ -32,6 +32,7 @@ void atomic_write(const fs::path& path, std::string_view data, bool create_only 
 
 struct ShellStats {
     int64_t process_us = -1;
+    int64_t tool_us = -1; // Log and script setup through process exit, before rendering.
     unsigned long exit_code = 0;
     bool timed_out = false;
     bool failed = false;
@@ -52,7 +53,7 @@ struct IProvider {
     virtual Json respond(const Json& request, std::stop_token stop, const Sink& emit) = 0;
 };
 
-std::unique_ptr<IProvider> make_provider(std::string api_base, std::string api_key, std::string api = "responses");
+std::unique_ptr<IProvider> make_provider(std::string api_base, std::string api_key, std::string api = "responses", bool paper = false);
 
 struct ISessionStore {
     virtual ~ISessionStore() = default;

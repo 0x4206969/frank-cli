@@ -5,6 +5,22 @@ import os from 'node:os';
 import path from 'node:path';
 import {tasks,stage,grade} from './coding-tasks.mjs';
 import {scripts} from './task-replay.mjs';
+import {speedGate} from './speed-gate.mjs';
+
+// A fast aggregate must not mask a slower task. Ties pass; missing or unequal work cannot qualify.
+const ids = ['quick','slow'];
+const pair = (task,wall_us) => ['candidate','microsoft'].map(arm=>({task,arm,round:1,
+  wall_us:arm==='candidate'?wall_us:100,success:true,exact:true,turns:2,attempts:2,tool_calls:1}));
+const samples = [...pair('quick',10), ...pair('slow',100)];
+assert.equal(speedGate(samples,ids,1).passed,true);
+samples[2].wall_us++;
+const regression = speedGate(samples,ids,1);
+assert.equal(regression.rows.at(-1).passed,true);
+assert.equal(regression.passed,false);
+assert.throws(()=>speedGate(samples.slice(1),ids,1));
+for (const change of [{success:false},{wall_us:NaN},{tool_calls:2},{attempts:3},{round:2}]) {
+  assert.throws(()=>speedGate([{...samples[0],...change},...samples.slice(1)],ids,1));
+}
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(),'task controls '));
 try {

@@ -1,4 +1,5 @@
 #include "win32/files.hpp"
+#include "core/agent.hpp"
 
 #include <windows.h>
 #include <algorithm>
@@ -10,6 +11,21 @@
 #include <vector>
 
 namespace fh {
+// runtime/agent.py:truncate_middle. Count Unicode code points, not UTF-8 bytes.
+std::string truncate_middle(std::string text, size_t limit, std::string_view path) {
+    if (!limit || text.size() <= limit) return text;
+    auto first = [](unsigned char ch) { return (ch & 0xc0) != 0x80; };
+    const auto length = static_cast<size_t>(std::count_if(text.begin(), text.end(), first));
+    if (length <= limit) return text;
+    size_t left = 0, right = text.size();
+    for (size_t i = 0; i < limit / 2; ++i)
+        do { ++left; } while (!first(text[left]));
+    for (size_t i = 0; i < limit - limit / 2; ++i)
+        do { --right; } while (!first(text[right]));
+    auto where = path.empty() ? std::string{} : "; full output: " + std::string(path);
+    return text.substr(0,left) + std::format("\n…[{} chars truncated{}]…\n", length-limit, where) + text.substr(right);
+}
+
 namespace {
 using namespace std::chrono;
 using Clock = steady_clock;
@@ -234,20 +250,10 @@ std::string preview(HANDLE file, const fs::path& path) {
     const auto bytes = size.QuadPart;
     constexpr DWORD edge = 2'000'000;
     auto text = bytes > 2 * edge
-        ? decoded(read_at(file, 0, edge)) + "\n…\n" + decoded(read_at(file, bytes - edge, edge))
+        ? decoded(read_at(file, 0, edge)) + std::format("\n…[{} bytes omitted here; full output: {}]…\n",
+            bytes - 2*edge, utf8(path)) + decoded(read_at(file, bytes - edge, edge))
         : decoded(read_at(file, 0, static_cast<DWORD>(bytes)));
-    if (text.size() <= 40'000) return text;
-    // Walk UTF-8 boundaries so an emoji counts as one character and cannot be split.
-    auto continuation = [](char c) { return (c & 0xC0) == 0x80; };
-    size_t left = 0, right = text.size();
-    for (int i = 0; i < 20'000; ++i) {
-        do { ++left; } while (left < right && continuation(text[left]));
-        if (left >= right) return text;
-        do { --right; } while (left < right && continuation(text[right]));
-        if (left >= right) return text;
-    }
-    return text.substr(0, left) + "\n…[truncated, full output: " + utf8(path) +
-           "]…\n" + text.substr(right);
+    return truncate_middle(std::move(text), 40'000, utf8(path));
 }
 
 class BashShell final : public IShell {
@@ -272,6 +278,8 @@ public:
         if (output.parent_path() != logs / "outputs") throw std::invalid_argument("Invalid Bash log path");
         for (const auto& dir : {session_, state, logs, output.parent_path()}) ensure_dir(dir);
         auto script = state / (unique_id() + ".sh");
+        auto env = environment(session_, script, key_env_, root_, history_ ? cwd_ : fs::path{});
+        const auto tool_start = Clock::now();
         auto source = write_script(script, command, history_);
         SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
         constexpr DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
@@ -282,7 +290,6 @@ public:
         auto job = new_job();
         auto cancel = handle(CreateEventW(nullptr, TRUE, FALSE, nullptr), "Creating a Bash cancellation event");
         std::stop_callback callback(stop, [&] { SetEvent(cancel.get()); });
-        auto env = environment(session_, script, key_env_, root_, history_ ? cwd_ : fs::path{});
         if (stop.stop_requested()) throw Cancelled{};
         const auto start = Clock::now();
         auto process = launch(bash_, cwd_, std::move(env), job.get(), out.get());
@@ -291,6 +298,7 @@ public:
         const auto deadline = start + seconds(timeout_s);
         bool timed_out = false;
         DWORD emitted = 0;
+        Clock::time_point finished;
         for (;;) {
             const auto left = ceil<milliseconds>(deadline - Clock::now());
             const auto delay = std::clamp(left, 0ms, emit && emitted < 40'000 ? 100ms : 86'400'000ms);
@@ -303,8 +311,11 @@ public:
             if (status == WAIT_TIMEOUT && Clock::now() >= deadline) {
                 terminate(job, process);
                 timed_out = true;
+                finished = Clock::now();
                 break;
             }
+            // Agent.bash stops timing after wait(), before reading or formatting the result.
+            if (status == WAIT_OBJECT_0 + 1) finished = Clock::now();
             if (emit && emitted < 40'000) {
                 auto bytes = read_at(reader.get(), emitted, 40'000 - emitted);
                 if (status == WAIT_TIMEOUT && emitted + bytes.size() < 40'000) defer_partial_utf8(bytes);
@@ -316,18 +327,23 @@ public:
             if (status == WAIT_OBJECT_0 + 1) break;
         }
         if (stats) {
-            stats->process_us = duration_cast<microseconds>(Clock::now() - start).count();
+            stats->process_us = duration_cast<microseconds>(finished - start).count();
+            stats->tool_us = duration_cast<microseconds>(finished - tool_start).count();
             stats->timed_out = timed_out;
         }
         std::string result = preview(reader.get(), output);
-        if (!result.empty() && result.back() != '\n') result.push_back('\n');
+        if (result.find_first_not_of(" \t\n\r\v\f") == result.npos) result.clear();
+        else {
+            result.resize(result.find_last_not_of('\n') + 1);
+            result.push_back('\n');
+        }
         if (timed_out) return result + std::format("[killed after {}s timeout]", timeout_s);
         DWORD code{};
         check(GetExitCodeProcess(process.get(), &code), "Reading Bash exit code");
         if (stats) stats->exit_code = code;
         // Keep detached descendants alive for later commands in this invocation.
         if (active(job)) background_.push_back(std::move(job));
-        return result + std::format("[exit {}, {:.1f}s]", code, duration<double>(Clock::now() - start).count());
+        return result + std::format("[exit {}, {:.1f}s]", code, duration<double>(finished - tool_start).count());
     }
 };
 } // namespace
