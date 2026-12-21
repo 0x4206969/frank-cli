@@ -33,11 +33,12 @@ const denied = (...args) => run(exe,['workspace',...args,'--json'],'',2);
 const samples = [], latency = [];
 function capture() {
     const start = performance.now();
-    const result = terminal('/snapshot git');
+    const result = terminal('/snapshot');
     samples.push(performance.now()-start);
     assert.match(result,/Saved workspace:/);
     const p = query('snapshots').at(-1);
     assert.ok(result.includes(p.id));
+    assert.deepEqual(p.git,{});
     return p;
 }
 function show(id,name,...opts) {
@@ -55,13 +56,18 @@ function bytes(dir) {
 try {
     const name = 'draft Ω.txt';
     write(name,'start\n');
-    assert.equal(capture().git.available,false);
+    const plain = capture();
+    assert.equal(show(plain.id,name).text,'start\n');
+    // Retired commands must not silently save a weaker checkpoint.
+    run(exe,['--git-snapshots'],'',2);
+    assert.doesNotMatch(terminal('/snapshot git'),/Saved workspace/);
+    assert.equal(query('snapshots').length,1);
     git('init','-b','main');
     git('config','core.autocrlf','false');
     git('add',name);
     const unborn = capture();
-    assert.ok(unborn.git.unborn && unborn.git.branch==='main');
-    assert.equal(show(unborn.id,name,'--staged').text,'start\n');
+    assert.equal(show(unborn.id,name).text,'start\n');
+    denied('show',unborn.id,name,'--staged');
     const binary = Buffer.from([255,0,10,13,26,0,1]);
     write('data.bin',binary); write('move.txt','move'); write('delete.txt','gone');
     write('conflict.txt','base\n');
@@ -69,8 +75,6 @@ try {
     git('add','.'); git('commit','-m','initial');
     const head = git('rev-parse','HEAD');
     const clean = capture();
-    assert.equal(clean.git.head,head); assert.equal(clean.git.changed_paths,0);
-    assert.equal(clean.git.detached,false);
     const workspaces = path.join(home,'workspaces');
     const initialBytes = bytes(workspaces);
     const copy = capture();
@@ -85,22 +89,21 @@ try {
     const editBytes = bytes(workspaces)-initialBytes-repeatBytes;
     assert.deepEqual(read('.git/index'),index);
     const paths = files(changed.id);
-    assert.equal(paths['new.txt'].working_change,'?');
-    assert.equal(paths['delete.txt'].working_change,'D');
-    assert.equal(paths['renamed.txt'].renamed_from,'move.txt');
-    assert.equal(paths['renamed.txt'].index_change,'A');
-    assert.equal(paths[name].index_change,'M'); assert.equal(paths[name].working_change,'M');
-    assert.equal(show(changed.id.slice(0,12),name,'--head').text,'start\n');
-    assert.equal(show(changed.id,name,'--staged').text,'stage\n');
+    assert.ok(paths['new.txt'].working.hash);
+    assert.ok(!paths['delete.txt'] && !paths['move.txt']);
+    assert.ok(paths['renamed.txt'].working.hash);
+    assert.deepEqual(Object.keys(paths[name]).sort(),['path','working']);
+    assert.equal(show(changed.id.slice(0,12),name).text,'working\nline two\nlast');
+    denied('show',changed.id,name,'--head'); denied('show',changed.id,name,'--staged');
+    denied('diff',changed.id,changed.id,name,'--from','staged');
     const excerpt = show(changed.id,name,'--working','--lines','2:2').text;
     assert.equal(excerpt,'line two\n');
-    assert.equal(show(changed.id,'data.bin','--head').base64,binary.toString('base64'));
-    assert.equal(query('diff',changed.id,changed.id,name,'--from','staged')[0].removed,1);
+    assert.equal(show(clean.id,'data.bin').base64,binary.toString('base64'));
     assert.equal(query('diff',clean.id,changed.id,name)[0].added,3);
-    assert.ok(query('filehistory',name).some(x=>x.id===changed.id && x.file.staged.hash===paths[name].staged.hash));
+    assert.ok(query('filehistory',name).some(x=>x.id===changed.id && x.file.working.hash===paths[name].working.hash));
     denied('show',clean.id,'../private'); denied('show',clean.id,'.git/config');
     denied('show',clean.id,name,'--lines','3:2'); denied('show','missing',name);
-    assert.match(terminal(`/snapshot show ${changed.id} "${name}" --staged`),/stage/);
+    assert.match(terminal(`/snapshot show ${changed.id} "${name}"`),/working/);
     write('new.txt','independent');
     const restore = `/restore ${clean.id} "${name}" data.bin delete.txt`;
     terminal(restore+'\nno'); assert.equal(read(name).toString(),'working\nline two\nlast');
@@ -113,58 +116,54 @@ try {
     write(name,'independent'); assert.match(terminal(restore),/conflict/i);
     assert.equal(read(name).toString(),'independent');
     git('reset','--hard',head);
-    git('switch','--detach'); assert.equal(capture().git.detached,true); git('switch','main');
+    git('switch','--detach'); assert.equal(show(capture().id,name).text,'start\n'); git('switch','main');
     const linked = path.join(root,'linked');
-    git('worktree','add','-b','linked',linked,head);
-    cwd = linked; write(name,'linked index'); git('add',name);
-    const link = capture(); assert.equal(link.git.branch,'linked');
-    assert.equal(show(link.id,name,'--staged').text,'linked index'); denied('files',clean.id);
+    // Simulate a linked checkout whose external Git metadata is unavailable.
+    // The test itself needs no worktree creation, and capture must not follow gitdir.
+    fs.mkdirSync(linked);
+    cwd = linked;
+    write('.git','gitdir: ../repo/.git/worktrees/missing\n');
+    write(name,'linked working');
+    const link = capture();
+    assert.equal(show(link.id,name).text,'linked working');
+    assert.ok(!files(link.id)['.git']);
+    denied('files',clean.id);
     cwd = path.join(repo,'sub');
     const sub = capture(); assert.deepEqual(Object.keys(files(sub.id)),['local.txt']);
-    assert.equal(show(sub.id,'local.txt','--head').text,'subtree');
+    assert.equal(show(sub.id,'local.txt').text,'subtree');
     cwd = repo;
     git('switch','-c','side'); write('conflict.txt','theirs\n'); git('commit','-am','side');
     git('switch','main'); write('conflict.txt','ours\n'); git('commit','-am','main');
     run('git',['merge','side'],'',1);
-    const merge = capture(); assert.equal(merge.git.conflicts,1); assert.deepEqual(merge.git.parents,[head]);
-    for (const stage of ['base','ours','theirs']) assert.equal(show(merge.id,'conflict.txt','--'+stage).text,stage+'\n');
-    denied('show',merge.id,'conflict.txt','--staged');
+    const merge = capture();
+    assert.equal(show(merge.id,'conflict.txt').text,read('conflict.txt').toString());
+    denied('show',merge.id,'conflict.txt','--ours');
     git('merge','--abort');
     const marker = 'NOT_FOR_CAPTURE_987';
     write('.fhwinignore','omit.txt\n'); write('omit.txt',marker); write('.env',marker);
     write('plain.txt','OPENAI_API_KEY='+marker); git('add','omit.txt','.env','plain.txt');
-    git('commit','-m','exclusions'); write('plain.txt','safe'); git('add','plain.txt');
-    // Status/checkout can run configured filters. Raw index + blob inspection must not.
+    git('commit','-m','exclusions');
+    // A staged-only version must never reach the private store.
+    write('staged.txt',marker); git('add','staged.txt'); write('staged.txt','working only');
     write('.gitattributes','plain.txt filter=observe\n');
     git('config','filter.observe.clean','echo ran > ran.txt; cat');
     const filtered = capture();
     assert.ok(!fs.existsSync(path.join(repo,'ran.txt')));
-    assert.ok(filtered.git.partial);
-    denied('show',filtered.id,'plain.txt','--head'); denied('show',filtered.id,'omit.txt','--staged');
-    assert.equal(show(filtered.id,'plain.txt','--staged').text,'safe');
+    denied('show',filtered.id,'plain.txt'); denied('show',filtered.id,'omit.txt');
+    assert.equal(show(filtered.id,'staged.txt').text,'working only');
     for (const f of fs.readdirSync(workspaces,{recursive:true})) {
         const p = path.join(workspaces,f);
         if (fs.statSync(p).isFile()) assert.ok(!fs.readFileSync(p).includes(marker));
     }
-    // A missing blob must not lose working evidence or masquerade as an empty file.
-    const oid = git('rev-parse','HEAD:delete.txt');
-    const blob = path.join(repo,'.git','objects',oid.slice(0,2),oid.slice(2));
-    fs.renameSync(blob,path.join(root,'unavailable'));
-    const partial = capture();
-    assert.ok(partial.git.partial && partial.git.unavailable_versions>=2);
-    denied('show',partial.id,'delete.txt','--head');
-    assert.equal(show(partial.id,'delete.txt').text,'gone');
-    assert.equal(files(partial.id)['delete.txt'].working_change,'unknown');
-    fs.renameSync(path.join(root,'unavailable'),blob);
     const receipt = run(probe,[],'benchmark-exchange\n').stdout.trim();
     const {workspace:ref,...claim} = JSON.parse(receipt);
-    assert.equal(ref.commit,git('rev-parse','HEAD'));
+    assert.ok(!('commit' in ref));
     assert.ok(!receipt.includes('return 73'));
     assert.ok(Buffer.byteLength(receipt+'\n')<=2400);
     assert.equal(ref.changed_files,1);
     fs.renameSync(path.join(repo,'.git'),path.join(root,'removed.git'));
-    assert.equal(show(changed.id,name,'--staged').text,'stage\n');
-    assert.equal(show(changed.id,'data.bin','--head').base64,binary.toString('base64'));
+    assert.equal(show(changed.id,name).text,'working\nline two\nlast');
+    assert.equal(show(clean.id,'data.bin').base64,binary.toString('base64'));
     const diff = query('diff',ref.before,ref.after);
     assert.equal(diff.length,1);
     const implementation = diff[0].path;
@@ -172,7 +171,7 @@ try {
     assert.ok(!fs.existsSync(path.join(repo,implementation)));
     denied('show',ref.before,implementation);
     assert.equal(show(ref.after,implementation).text,'int ranking() { return 73; }\n');
-    assert.equal(show(ref.after,name,'--staged').text,'start\n');
+    assert.equal(show(ref.after,name).text,'start\n');
     const median = samples => {
         const v = [...samples].sort((a,b)=>a-b);
         return (v[Math.floor((v.length-1)/2)]+v[Math.floor(v.length/2)])/2;

@@ -415,7 +415,7 @@ try {
   // read the published before checkpoint, never a partial after checkpoint.
   answer(call("ws_probe", "fh-history snapshots --session current --json && printf evidence > observed.txt"));
   answer(reply("workspace probe verified"));
-  const probe = lines((await run([...flags,"--git-snapshots","--json","-p","workspace probe"])).stdout);
+  const probe = lines((await run([...flags,"--json","-p","workspace probe"])).stdout);
   const before = probe.find(e=>e.type==="snapshot").id;
   const output = probe.find(e=>e.type==="tool_end").result;
   assert.ok(output.includes(before), output);

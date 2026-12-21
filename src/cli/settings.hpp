@@ -9,7 +9,7 @@ struct Args {
     std::string query, handoff;
     bool no_project_context = false, direct_bash = false;
     std::vector<std::string> workspace_args;
-    bool git_snapshots = false, no_snapshots = false, baseline = false, benchmark_check = false;
+    bool no_snapshots = false, baseline = false, benchmark_check = false;
     bool cont = false, json = false, allow_exec = false, interactive = false;
     bool persistent = false, fresh = false;
     fs::path home, bash;

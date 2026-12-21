@@ -47,7 +47,6 @@ constexpr auto help = R"(fhwin  Native Windows coding agent
   fhwin                             Start an interactive session (/help for controls)
 
   --no-project-context              Omit working directory and project files from the first message
-  --git-snapshots                   Add Git HEAD/index evidence and fh-history in Bash
   --no-snapshots                    Skip automatic workspace recovery for this run
   --allow-host-exec                 Allow host commands for this invocation
   --paper                           Appendix B runtime (fresh -p recommended)
@@ -299,11 +298,10 @@ constexpr auto commands = R"(  /model [ID]           Choose a model; /model defa
   /context recall ID N  Restore one trimmed output by snapshot and item index
   /context history      List snapshots; /context restore ID loads one
   /snapshot  /snapshots  Save or browse project checkpoints
-  /snapshot git          Save with Git evidence (also --git-snapshots)
   /snapshot files ID     List saved paths and changes
-  /snapshot show ID PATH [--head|--staged|--working|--base|--ours|--theirs] [--lines N:M]
+  /snapshot show ID PATH [--lines N:M]
   /filehistory PATH      Browse changes to a saved path
-  /diff A B [PATH]       Compare snapshots [--from STATE] [--to STATE]
+  /diff A B [PATH]       Compare saved files
   /diff [all|ID]         Review last request, session or checkpoint vs disk
   /changes  /review      File statistics or interactive diff
   /undo [N]  /redo [N]   Reverse/reapply project changes with confirmation
@@ -414,7 +412,7 @@ int run(Args& a, std::string& id) {
         auto session = fs::path(widen(env("FREEHAND_SESSION")));
         auto current = scope.empty() ? std::string{} : utf8(session.filename());
         if (!scope.empty() && a.home != session.parent_path().parent_path()) throw std::runtime_error("History home mismatch.");
-        Workspace reader(a.home,cwd,current,{},true);
+        Workspace reader(a.home,cwd,current,true);
         write(workspace_history(reader,a.workspace_args,a.json,current));
         return 0;
     }
@@ -835,8 +833,7 @@ int run(Args& a, std::string& id) {
                 if (cmd == "/snapshot" || cmd == "/filehistory" || cmd == "/snapshots" || cmd == "/restore" || cmd == "/undo" || cmd == "/redo" ||
                     cmd == "/changes" || cmd == "/review" || cmd == "/diff") {
                     auto current = store ? id : a.cont || !a.resume.empty() ? select_session(a,cwd).id : std::string{};
-                    bool git = a.git_snapshots || (cmd == "/snapshot" && arg == "git");
-                    Workspace workspace(a.home,cwd,current,git ? configured_bash(a) : fs::path{});
+                    Workspace workspace(a.home,cwd,current);
                     workspace_command(workspace,cmd,arg,[&](std::string_view text, Ink ink) {
                         if (style.styled() && ((ink == Ink::accent && text.starts_with('+')) ||
                                                (ink == Ink::error && text.starts_with('-')))) style.diff_line(text);
@@ -1088,8 +1085,7 @@ int run(Args& a, std::string& id) {
                 cfg.opts.auto_trim_tokens = prefs.value("auto_trim_tokens", 0LL);
                 provider = cfg.opts.chatgpt ? plan_provider(a.home, cfg.profile)
                                             : make_provider(cfg.base, std::move(cfg.api_key), cfg.opts.api);
-                if (cfg.opts.paper && a.git_snapshots) throw std::invalid_argument("No Git snapshots in paper mode.");
-                shell = make_shell(cfg.bash, cwd, info.dir, cfg.key_env, a.direct_bash, a.git_snapshots);
+                shell = make_shell(cfg.bash, cwd, info.dir, cfg.key_env, a.direct_bash, !cfg.opts.paper && !a.no_snapshots);
                 if (!resume) {
                     auto first_task = (cfg.opts.paper || a.no_project_context) ? a.task : with_project_context(cwd, a.task, project_trusted);
                     create_session(cfg, cwd, a.task);
@@ -1108,7 +1104,7 @@ int run(Args& a, std::string& id) {
                     "  Manage usage at https://chatgpt.com/settings/usage\n", true);
             }
             std::unique_ptr<Workspace> workspace;
-            if (!cfg.opts.paper && !a.no_snapshots) workspace = std::make_unique<Workspace>(a.home,cwd,id,a.git_snapshots ? cfg.bash : fs::path{});
+            if (!cfg.opts.paper && !a.no_snapshots) workspace = std::make_unique<Workspace>(a.home,cwd,id);
             if (ui) { footer.hide(); footer.show("Thinking | " + status(), true); }
             std::function<std::string()> retrieve;
             if (recall != "off") retrieve = [&] {

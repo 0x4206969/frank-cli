@@ -30,7 +30,6 @@ add_library(fhcore STATIC
     src/cli/workspace_view.cpp
     src/cli/performance.cpp
     src/core/workspace.cpp
-    src/core/git_snapshot.cpp
     src/cli/browser.cpp
     src/cli/identity.cpp
     src/cli/secret.cpp

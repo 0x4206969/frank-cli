@@ -5,10 +5,19 @@
 #include "cli/memory.hpp"
 #include "win32/files.hpp"
 #include <iostream>
+#include <windows.h>
 
 int main() {
     using namespace fh;
     using namespace fh::cli;
+    // Git is used by the parent fixture to arrange repositories, never by
+    // capture, diff, restore or history. Exercise those paths with no child processes.
+    PROCESS_MITIGATION_CHILD_PROCESS_POLICY policy{};
+    policy.NoChildProcessCreation = 1;
+    if (!SetProcessMitigationPolicy(ProcessChildProcessPolicy, &policy, sizeof(policy))) {
+        std::cerr << "Cannot enforce process-free snapshot test: " << GetLastError() << '\n';
+        return 2;
+    }
     try {
         auto home = fs::path(widen(env("FHWIN_HOME")));
         private_home(home);
@@ -21,7 +30,7 @@ int main() {
             Config config;
             config.opts.session = home / "sessions" / unique_id();
             create_session(config,cwd,"seed");
-            Workspace ws(home,cwd,utf8(config.opts.session.filename()),find_bash({}));
+            Workspace ws(home,cwd,utf8(config.opts.session.filename()));
             auto before = ws.save("before");
             auto name = unique_id() + ".cpp";
             atomic_write(cwd / name,"int ranking() { return 73; }\n",true);
@@ -33,7 +42,7 @@ int main() {
         }
         auto split = request.find(' ');
         auto arg = split == request.npos ? "" : request.substr(split+1);
-        Workspace ws(home,fs::current_path(),"fixture",request == "/snapshot git" ? find_bash({}) : fs::path{});
+        Workspace ws(home,fs::current_path(),"fixture");
         workspace_command(ws,request.substr(0,split),arg,[](std::string_view s,Ink){ std::cerr << s; },line);
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; }
 }

@@ -1,5 +1,5 @@
 #pragma once
-#include "core/git_snapshot.hpp"
+#include "fh.hpp"
 #include <set>
 #include <map>
 #include <vector>
@@ -15,7 +15,7 @@ struct Checkpoint {
     std::string id, tree, session, kind;
     int64_t time_ms = 0;
     std::string manifest;
-    Json git = Json::object();
+    Json git = Json::object(); // Preserve metadata from older Git-aware snapshots.
     size_t files = 0;
     int64_t excluded = -1; // Older checkpoints did not distinguish omitted from absent.
     int64_t turn = 0;
@@ -28,8 +28,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Checkpoint, id, tree, session, k
 class Workspace {
 public:
     using Confirm = std::function<bool(const Changes&)>;
-    Workspace(const fs::path& home, const fs::path& cwd, std::string session,
-              fs::path git_bash = {}, bool read_only = false);
+    Workspace(const fs::path& home, const fs::path& cwd, std::string session, bool read_only = false);
     Workspace(const Workspace&) = delete;
     ~Workspace();
     const auto& snapshots() const { return points_; }
@@ -48,13 +47,12 @@ public:
     bool restore(std::string_view prefix, const Confirm& confirm);
     size_t skipped() const { return skipped_; }
 private:
-    using Tree = FileTree;
+    using Tree = std::map<std::string,std::string>;
     struct Lock;
     std::unique_ptr<Lock> lock_;
-    fs::path root_, dir_, git_bash_;
+    fs::path root_, dir_;
     Json evidence_;
     mutable std::set<std::string> omitted_;
-    mutable size_t bytes_ = 0;
     std::string session_;
     std::vector<Checkpoint> points_;
     std::vector<std::pair<size_t,size_t>> steps_;

@@ -7,6 +7,7 @@
 
 namespace fh {
 namespace {
+constexpr size_t snapshot_file_limit = 16 << 20, snapshot_total_limit = 256 << 20, snapshot_count_limit = 50000;
 using Names = std::set<std::string>;
 std::string lower(std::string s) {
     for (char& c : s) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
@@ -128,9 +129,8 @@ struct Workspace::Lock {
     ~Lock() { CloseHandle(h); }
 };
 
-Workspace::Workspace(const fs::path& home, const fs::path& cwd, std::string session,
-                     fs::path git_bash, bool read_only)
-    : root_(local_path(fs::canonical(cwd))), git_bash_(std::move(git_bash)), session_(std::move(session)) {
+Workspace::Workspace(const fs::path& home, const fs::path& cwd, std::string session, bool read_only)
+    : root_(local_path(fs::canonical(cwd))), session_(std::move(session)) {
     if (root_ == root_.root_path()) throw std::runtime_error("Select a project, not the entire drive.");
     for (auto& part : root_) if (lower(utf8(part)) == ".git")
         throw std::runtime_error("Do not snapshot inside a Git metadata directory.");
@@ -221,7 +221,6 @@ Workspace::Tree Workspace::scan() const {
         if (sensitive(data)) { omit(p); continue; }
         tree.emplace(name, put(data));
     }
-    bytes_ = total;
     return tree;
 }
 Workspace::Tree Workspace::load(size_t i) const {
@@ -260,42 +259,13 @@ Changes covered(Changes changes, const Names& before, const Names& after, const 
     });
     return changes;
 }
-bool checkout(const fs::path& root) {
-    for (auto p = root;; p = p.parent_path()) {
-        if (fs::exists(p / ".git")) return true;
-        if (p == p.root_path()) return false;
-    }
-}
 }
 Checkpoint Workspace::remember(const Tree& tree, std::string kind, int64_t turn, std::string before) {
     Checkpoint p;
     p.id = unique_id(); p.tree = put(Json(tree).dump()); p.session = session_;
     p.kind = std::move(kind); p.time_ms = unix_ms(); p.files = tree.size(); p.excluded = static_cast<int64_t>(skipped_);
     p.turn = turn; p.before = std::move(before);
-    Json extra = {{"schema",2},{"omitted",omitted_}};
-    if (!git_bash_.empty()) {
-        p.git = {{"available",false}};
-        if (checkout(root_)) {
-            auto ignored = exclusions(root_);
-            auto omitted = omitted_;
-            auto eligible = [&](const std::string& name) {
-                try { checked_path(name,ignored); } catch (const std::runtime_error&) { return false; }
-                return !blocked(omitted,name);
-            };
-            auto store = [&](std::string_view bytes) { return sensitive(bytes) ? std::string{} : put(bytes); };
-            auto verify_capture = [&] {
-                if (scan() != tree || omitted != omitted_ || ignored != exclusions(root_))
-                    throw std::runtime_error("Workspace changed during Git capture. Retry when idle.");
-            };
-            auto bin = git_bash_.parent_path();
-            auto native = bin.parent_path() / "mingw64/bin/git.exe";
-            GitReader git{fs::is_regular_file(native) ? native : bin / "git.exe",root_,dir_};
-            auto result = capture_git(git,tree,bytes_,eligible,store,verify_capture);
-            p.git = std::move(result.summary);
-            extra["files"] = std::move(result.files);
-        }
-    }
-    if (extra.contains("files") || !omitted_.empty()) p.manifest = put(extra.dump());
+    if (!omitted_.empty()) p.manifest = put(Json{{"schema",2},{"omitted",omitted_}}.dump());
     points_.push_back(p);
     return p;
 }
@@ -317,8 +287,6 @@ Changes Workspace::finish(const Checkpoint& before, int64_t turn) {
     }
     publish();
     evidence_ = {{"before",before.id},{"after",end.id},{"changed_files",changes.size()}};
-    if (!end.git.value("head","").empty()) evidence_["commit"] = end.git.at("head");
-    if (before.git.value("partial",false) || end.git.value("partial",false)) evidence_["partial_git"] = true;
     return changes;
 }
 Changes Workspace::compare(const Tree& from, const Tree& to) {
@@ -506,8 +474,6 @@ bool Workspace::apply(const Tree& from, const Tree& to, size_t cursor, bool rest
     try {
         for (auto& ch : changes) { replace(ch, false); ++written; }
         if (scan() != to) throw std::runtime_error("Workspace changed while applying recovery.");
-        // The post-write Git scan can fail. Don't touch the undo stack until
-        // that checkpoint is complete.
         remember(to, restoring ? "restore" : cursor < cursor_ ? "undo" : "redo");
         if (restoring) {
             steps_.resize(cursor_);

@@ -4,7 +4,7 @@ References: [paper v1](https://arxiv.org/html/2612.02442v1), [Microsoft FreeHand
 
 See the [v1/v2 review and six related papers](reading-notes.md), [memory and context review](memory.md), [Bash startup experiment](bash.md) and [paired Windows coding study](coding.md). The official reproduction plan remains pinned to v1. The table checker accepts both revisions.
 
-The [memory-v1 offline evidence benchmark](memory-v1.md) exercises ten cases using the native host and an independent Node grader. It requires a source test build, not a provider. The [memory-v2 comparison](memory-v2.md) adds 30 frozen questions and five retrieval strategies, including the unchanged SQLite control. The [workspace-v2 benchmark](workspace-v2.md) checks retrieval against saved Git and working bytes, even after undo.
+The [memory-v1 offline evidence benchmark](memory-v1.md) exercises ten cases using the native host and an independent Node grader. It requires a source test build, not a provider. The [memory-v2 comparison](memory-v2.md) adds 30 frozen questions and five retrieval strategies, including the unchanged SQLite control. The [workspace-v2 benchmark](workspace-v2.md) checks retrieval against saved working files, even after undo.
 
 ## Run the agent
 

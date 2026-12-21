@@ -96,7 +96,6 @@ void restart_host(const Args& a, const fs::path& cwd, std::string target, const 
     if (!session.empty()) command += L" --resume " + quote(widen(session));
     else command += L" --new";
     if (a.no_project_context) command += L" --no-project-context";
-    if (a.git_snapshots) command += L" --git-snapshots";
     if (a.no_snapshots) command += L" --no-snapshots";
     if (a.direct_bash) command += L" --direct-bash";
     if (!a.bash.empty()) command += L" --bash " + quote(a.bash.native());

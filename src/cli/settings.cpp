@@ -91,7 +91,6 @@ Args parse(int argc, wchar_t** argv) {
         if (arg == "--home") a.home = widen(val());
         else if (arg == "--json") a.json = true;
         else if (a.action == "workspace") a.workspace_args.push_back(arg);
-        else if (arg == "--git-snapshots") a.git_snapshots = true;
         else if (arg == "--bash") a.bash = widen(val());
         else if (arg == "--direct-bash") a.direct_bash = true;
         else if (arg == "--api-base") a.flags["api_base"] = val();
@@ -141,8 +140,6 @@ Args parse(int argc, wchar_t** argv) {
         throw std::invalid_argument("Cannot combine this command with task options.");
     if (a.direct_bash && a.action != "run" && a.action != "benchmark")
         throw std::invalid_argument("--direct-bash requires a task, interactive session or benchmark.");
-    if (a.git_snapshots && (a.no_snapshots || a.flags.value("paper",false) || a.action != "run"))
-        throw std::invalid_argument("--git-snapshots requires normal workspace snapshots.");
     if (((a.no_snapshots || a.no_project_context) && a.action != "run") || (a.baseline && a.benchmark_check) ||
         ((a.baseline || a.benchmark_check) && a.action != "benchmark"))
         throw std::invalid_argument("Invalid snapshot or benchmark option.");

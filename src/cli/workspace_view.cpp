@@ -222,7 +222,7 @@ std::string workspace_history(const Workspace& ws, Words args, bool json, const 
 void workspace_command(Workspace& ws, const std::string& cmd, const std::string& arg,
                        const TerminalReply::Paint& print, const std::function<std::string()>& input) {
     auto args = arguments(arg);
-    if (cmd == "/filehistory" || (cmd == "/snapshot" && !args.empty() && arg != "git")) {
+    if (cmd == "/filehistory" || (cmd == "/snapshot" && !args.empty())) {
         if (cmd == "/filehistory") args.insert(args.begin(),"filehistory");
         auto text = workspace_history(ws,args,false,{});
         if (!text.ends_with('\n')) text += '\n';

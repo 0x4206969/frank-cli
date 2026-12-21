@@ -7,7 +7,6 @@
 #include "cli/history.hpp"
 #include "win32/files.hpp"
 #include <catch2/catch_test_macros.hpp>
-#include <catch2/matchers/catch_matchers_string.hpp>
 #include <windows.h>
 
 namespace {
@@ -127,18 +126,35 @@ TEST_CASE_METHOD(Project,"Pre-manifest workspace indexes retain readable working
     CHECK(read_file(file) == "original");
 }
 
-TEST_CASE_METHOD(Project,"Git capture rejects a branch switch between state reads") {
-    // Minimal unborn repository, no shell or test timing assumptions.
-    auto dir = cwd / ".git";
-    ensure_dir(dir); ensure_dir(dir / "objects"); ensure_dir(dir / "refs");
-    atomic_write(dir / "HEAD","ref: refs/heads/first\n");
-    GitReader git{find_bash({}).parent_path() / "git.exe",fs::canonical(cwd),home};
-    bool switched = false;
-    REQUIRE_THROWS_WITH(capture_git(git,{},0,[](auto&) { return true; },
-        [](std::string_view) { return std::string{}; },[&] {
-            atomic_write(dir / "HEAD","ref: refs/heads/second\n"); switched = true;
-        }),"Git changed during snapshot. Retry when idle.");
-    CHECK(switched);
+TEST_CASE_METHOD(Project,"Filesystem checkpoints retain existing Git evidence without collecting new layers") {
+    atomic_write(file,"working");
+    auto old = open().save();
+    auto dir = home / "workspaces" / digest(utf8(fs::canonical(cwd)));
+    auto index = dir / "index.json";
+    auto json = Json::parse(read_file(index));
+    auto name = utf8(file.filename());
+    // Seed a schema-2 checkpoint as written by the old Git collector.
+    Json manifest = {{"schema",2},{"omitted",Json::array()}};
+    for (std::string layer : {"head","staged"}) {
+        atomic_write(dir / "objects" / digest(layer),layer);
+        manifest["files"][name][layer]["hash"] = digest(layer);
+    }
+    auto data = manifest.dump();
+    atomic_write(dir / "objects" / digest(data),data);
+    json["points"][0]["manifest"] = digest(data);
+    json["points"][0]["git"] = {{"available",true},{"branch","old"}};
+    atomic_write(index,json.dump());
+    atomic_write(cwd / ".git","gitdir: unavailable");
+    auto current = open().save();
+    auto ws = open();
+    CHECK(ws.point(current.id).git.empty());
+    CHECK(ws.point(old.id).git.at("branch") == "old");
+    CHECK(workspace_history(ws,{"show",old.id,name,"--head"},false,"") == "head");
+    CHECK(workspace_history(ws,{"show",old.id,name,"--staged"},false,"") == "staged");
+    CHECK(workspace_history(ws,{"show",current.id,name},false,"") == "working");
+    CHECK_THROWS(workspace_history(ws,{"show",current.id,name,"--staged"},false,""));
+    CHECK(ws.historical(old.id,current.id,"","working","working").empty());
+    CHECK(ws.historical(old.id,current.id,"","staged","working").size() == 1);
 }
 
 TEST_CASE_METHOD(Project,"Memory evidence resolves an implementation after undo without recalling file contents") {
