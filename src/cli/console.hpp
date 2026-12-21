@@ -1,6 +1,7 @@
 #pragma once
 #include <condition_variable>
 #include <mutex>
+#include <functional>
 #include <cstdint>
 #include <string_view>
 #include <chrono>
@@ -28,7 +29,7 @@ class Footer {
     bool enabled_, color_;
     std::mutex mutex_;
     std::condition_variable_any wake_;
-    std::wstring label_;
+    std::wstring label_, preview_;
     PromptStatus status_;
     int row_ = -1, bottom_ = -1, width_ = 0;
     unsigned frame_ = 0;
@@ -41,7 +42,8 @@ public:
     Footer(bool enabled, bool color);
     ~Footer();
     void show(const PromptStatus& status, const std::string& label, bool busy = false);
-    void before_text(std::string_view text);
+    [[nodiscard]] std::unique_lock<std::mutex> before_text(std::string_view text);
+    void preview(std::wstring_view text, size_t cursor);
     void hide();
 };
 
@@ -71,7 +73,10 @@ public:
 
 class Editor {
     std::vector<std::wstring> history_;
+    std::wstring pending_;
+    size_t caret_ = 0;
 public:
+    void while_working(Footer& footer, std::stop_source cancel, const std::function<void()>& work);
     void recall(std::vector<std::wstring> history) { history_ = std::move(history); }
     std::string read(std::stop_token stop, const ConsoleStyle& style, const PromptStatus& status);
 };

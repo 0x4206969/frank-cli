@@ -7,6 +7,8 @@
 #include <chrono>
 #include <format>
 #include <initializer_list>
+#include <utility>
+#include <memory>
 
 namespace fh::cli {
 struct Palette {
@@ -271,6 +273,37 @@ size_t next(std::wstring_view text, size_t i) {
     if (i+1 < text.size() && IS_HIGH_SURROGATE(text[i]) && IS_LOW_SURROGATE(text[i+1])) ++i;
     return i+1;
 }
+// Both the idle composer and the live draft edit the same way. Only the
+// idle composer may interpret Enter as a submission or run a command.
+bool edit_key(const KEY_EVENT_RECORD& key, std::wstring& text, size_t& cursor) {
+    auto ch = key.uChar.UnicodeChar;
+    if (ch == 22 || (key.wVirtualKeyCode == VK_INSERT && (key.dwControlKeyState & SHIFT_PRESSED))) {
+        auto value = paste();
+        text.insert(cursor,value); cursor += value.size();
+    } else if (key.wVirtualKeyCode == VK_LEFT) cursor = previous(text, cursor);
+    else if (key.wVirtualKeyCode == VK_RIGHT) cursor = next(text, cursor);
+    else if (key.wVirtualKeyCode == VK_HOME) cursor = 0;
+    else if (key.wVirtualKeyCode == VK_END) cursor = text.size();
+    else if (key.wVirtualKeyCode == VK_ESCAPE) { text.clear(); cursor = 0; }
+    else if (key.wVirtualKeyCode == VK_DELETE) text.erase(cursor, next(text, cursor)-cursor);
+    else if (key.wVirtualKeyCode == VK_BACK || ch == L'\b') {
+        auto pos = previous(text, cursor); text.erase(pos, cursor-pos); cursor = pos;
+    } else if (ch >= L' ' && ch != 127) {
+        text.insert(cursor, key.wRepeatCount, ch); cursor += key.wRepeatCount;
+    } else return false;
+    return true;
+}
+
+bool insert_paste(HANDLE input, const KEY_EVENT_RECORD& key, std::stop_token stop,
+                  std::wstring& text, size_t& cursor) {
+    auto ch = key.uChar.UnicodeChar;
+    if (ch != L'\033' && (ch != L'\r' || (key.dwControlKeyState & SHIFT_PRESSED))) return false;
+    std::wstring value;
+    if (!terminal_paste(input,ch,stop,value)) return false;
+    text.insert(cursor,value); cursor += value.size();
+    return true;
+}
+
 // Share the visual line breaks between painting and Up/Down. Only a hard
 // newline has a caret stop at the end; a soft break belongs to the next row.
 struct DraftLayout {
@@ -491,11 +524,15 @@ void Footer::paint(bool force) {
         auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now()-started_);
         activity.add(L"",std::format(L" {} {:.1f}s  ",L"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[frame_++ % 10],elapsed.count()));
     } else activity.add(L"",L" · ");
-    activity.clipped(L"",label_);
+    std::wstring_view hint = !preview_.empty() && w >= 60
+        ? L"Enter after turn · Ctrl+C stop" : L"Ctrl+C stop";
+    activity.clipped(L"",label_,w >= 36 ? width(hint)+2 : 0);
+    activity.right(L"",hint);
     line(0,activity.data);
     if (rows == 2) {
         Row meta(false,w-1);
-        metadata(meta,status_,titanium);
+        if (preview_.empty()) metadata(meta,status_,titanium);
+        else meta.clipped(L"",preview_);
         line(1,meta.data);
     }
     SMALL_RECT rect{0,static_cast<short>(top),static_cast<short>(w-1),info.srWindow.Bottom};
@@ -508,12 +545,34 @@ void Footer::hide() {
     busy_ = false;
     wake_.notify_one();
 }
-void Footer::before_text(std::string_view text) {
-    if (!enabled_ || text.empty()) return;
+void Footer::preview(std::wstring_view text, size_t cursor) {
+    // Bound the preview cost even for a large paste. The real console cursor
+    // stays with the streaming writer; draw a separate caret in the dock.
     std::lock_guard lock(mutex_);
-    if (row_ < 0) return;
+    preview_.clear();
+    if (!text.empty()) {
+        preview_ = L"› ";
+        int room = std::max(0,columns()-4);
+        size_t first = cursor;
+        while (first && room >= cells(text[previous(text,first)])) {
+            first = previous(text,first);
+            room -= cells(text[first]);
+        }
+        preview_ += text.substr(first,cursor-first);
+        preview_ += L'│';
+        preview_ += text.substr(cursor,room);
+        std::replace(preview_.begin(),preview_.end(),L'\n',L'↵');
+    }
+    if (row_ >= 0) paint(true);
+}
+
+// Keep the preview and spinner off the writer's cursor until the entire
+// delta is on screen, even when it scrolls over the old dock.
+std::unique_lock<std::mutex> Footer::before_text(std::string_view text) {
+    std::unique_lock lock(mutex_);
+    if (row_ < 0) return lock;
     CONSOLE_SCREEN_BUFFER_INFO info{};
-    if (!GetConsoleScreenBufferInfo(output(),&info)) return;
+    if (!GetConsoleScreenBufferInfo(output(),&info)) return lock;
     // UTF-8 byte length bounds normal display width. Leave the dock intact
     // on ordinary deltas; remove it only before a write could scroll it.
     size_t lines = std::count(text.begin(),text.end(),'\n');
@@ -521,6 +580,7 @@ void Footer::before_text(std::string_view text) {
     lines += (info.dwCursorPosition.X+columns)/std::max(1,int(info.dwSize.X)-1);
     if (info.dwSize.X != width_ || info.srWindow.Bottom != bottom_ ||
         int(info.dwCursorPosition.Y)+static_cast<int>(lines) >= row_) erase();
+    return lock;
 }
 void Footer::show(const PromptStatus& status, const std::string& label, bool busy) {
     if (!enabled_) return;
@@ -534,11 +594,51 @@ void Footer::show(const PromptStatus& status, const std::string& label, bool bus
     wake_.notify_one();
 }
 
+void Editor::while_working(Footer& footer, std::stop_source cancel, const std::function<void()>& work) {
+    // Exactly one reader owns input. Join it before read() takes over, even
+    // on errors. A paste already in progress must finish as a single edit.
+    BracketedPaste bracketed;
+    struct Clear {
+        Footer& footer;
+        ~Clear() { footer.preview({},0); }
+    } clear{footer};
+    std::unique_ptr<void,decltype(&CloseHandle)> wake(CreateEventW(nullptr,TRUE,FALSE,nullptr),CloseHandle);
+    if (!wake) throw std::runtime_error("Cannot create console input event.");
+    std::jthread reader([&](std::stop_token done) {
+        std::stop_callback finish(done,[&] { SetEvent(wake.get()); });
+        HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+        HANDLE handles[]{wake.get(),input};
+        while (WaitForMultipleObjects(2,handles,FALSE,INFINITE) == WAIT_OBJECT_0+1) {
+            INPUT_RECORD event{};
+            DWORD n = 0;
+            if (!ReadConsoleInputW(input,&event,1,&n) || !n) break;
+            if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
+            const auto& key = event.Event.KeyEvent;
+            auto ch = key.uChar.UnicodeChar;
+            if (ch == 3 || (!ch && key.wVirtualKeyCode == 'C' &&
+                (key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)))) {
+                cancel.request_stop();
+                continue;
+            }
+            try {
+                if (!insert_paste(input,key,{},pending_,caret_)) {
+                    if (ch == L'\n' || (key.wVirtualKeyCode == VK_RETURN && (key.dwControlKeyState & SHIFT_PRESSED))) {
+                        pending_.insert(caret_++,1,L'\n');
+                    } else if (!edit_key(key,pending_,caret_)) continue;
+                }
+                footer.preview(pending_,caret_);
+            } catch (const Cancelled&) { break; }
+        }
+    });
+    work();
+}
+
 std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const PromptStatus& status) {
     const auto& p = style.palette();
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     std::wstring text, draft, prefix;
-    size_t cursor = 0, index = history_.size(), completion = 0, selected = 0;
+    text.swap(pending_);
+    size_t cursor = std::exchange(caret_,0), index = history_.size(), completion = 0, selected = 0;
     Matches matches, cycle;
     bool menuVisible = false;
     DraftLayout layout;
@@ -760,13 +860,9 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
         const auto& key = event.Event.KeyEvent;
         wchar_t ch = key.uChar.UnicodeChar;
-        if (ch == L'\033' || (ch == L'\r' && !(key.dwControlKeyState & SHIFT_PRESSED))) {
-            std::wstring value;
-            if (terminal_paste(input,ch,stop,value)) {
-                text.insert(cursor,value); cursor += value.size();
-                cycle.clear(); goal = -1; selected = 0; dismissed = false;
-                draw(false); continue;
-            }
+        if (insert_paste(input,key,stop,text,cursor)) {
+            cycle.clear(); goal = -1; selected = 0; dismissed = false;
+            draw(false); continue;
         }
         bool vertical = key.wVirtualKeyCode == VK_UP || key.wVirtualKeyCode == VK_DOWN;
         if (!vertical) goal = -1;
@@ -813,9 +909,6 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
                 }
                 return narrow(text);
             }
-        } else if (ch == 22 || (key.wVirtualKeyCode == VK_INSERT && (key.dwControlKeyState & SHIFT_PRESSED))) {
-            auto value = paste();
-            text.insert(cursor,value); cursor += value.size();
         } else if (key.wVirtualKeyCode == VK_TAB) {
             complete(); continue;
         } else if (vertical) {
@@ -832,17 +925,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
                 cursor = index == history_.size() ? draftCursor : text.size();
                 goal = -1;
             }
-        } else if (key.wVirtualKeyCode == VK_LEFT) cursor = previous(text, cursor);
-        else if (key.wVirtualKeyCode == VK_RIGHT) cursor = next(text, cursor);
-        else if (key.wVirtualKeyCode == VK_HOME) cursor = 0;
-        else if (key.wVirtualKeyCode == VK_END) cursor = text.size();
-        else if (key.wVirtualKeyCode == VK_ESCAPE) { text.clear(); cursor = 0; }
-        else if (key.wVirtualKeyCode == VK_DELETE) text.erase(cursor, next(text, cursor)-cursor);
-        else if (key.wVirtualKeyCode == VK_BACK || ch == L'\b') {
-            auto pos = previous(text, cursor); text.erase(pos, cursor-pos); cursor = pos;
-        } else if (ch >= L' ' && ch != 127) {
-            text.insert(cursor, key.wRepeatCount, ch); cursor += key.wRepeatCount;
-        } else continue;
+        } else if (!edit_key(key,text,cursor)) continue;
         selected = 0;
         dismissed = false;
         draw(false);

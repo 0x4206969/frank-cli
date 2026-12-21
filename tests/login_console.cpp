@@ -134,6 +134,8 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
+    // Exercise an inherited ignore-Ctrl+C setting, as in a new process group.
+    if (resume && !SetConsoleCtrlHandler(nullptr,TRUE)) return 83;
     if (!CreateProcessW(cli.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 5;
     CloseHandle(pi.hThread);
     Handle child(pi.hProcess, CloseHandle);
@@ -152,6 +154,25 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
                 return true;
             }
         } while (GetTickCount64() < until && WaitForSingleObject(child.get(), 15) == WAIT_TIMEOUT);
+        return false;
+    };
+
+    auto ready_prompt = [&](const wchar_t* state) {
+        auto saved = cursor;
+        bool found = expect(state);
+        cursor = saved;
+        return found;
+    };
+    // The footer is below the transcript writer's cursor during an active turn.
+    auto in_dock = [&](std::wstring_view value) {
+        auto until = GetTickCount64()+5000;
+        do {
+            CONSOLE_SCREEN_BUFFER_INFO info{};
+            if (!GetConsoleScreenBufferInfo(output,&info)) return false;
+            std::wstring row(info.dwSize.X,L' ');
+            if (ReadConsoleOutputCharacterW(output,row.data(),info.dwSize.X,{0,info.srWindow.Bottom},&written) &&
+                row.find(value) != row.npos) return true;
+        } while (GetTickCount64() < until && WaitForSingleObject(child.get(),15) == WAIT_TIMEOUT);
         return false;
     };
 
@@ -205,17 +226,37 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_line(input, L"/context") || !expect(L"Working context:")) return 26;
             if (!type_line(input, L"/context snapshot") || !expect(L"Saved context:")) return 27;
             if (!type_line(input, L"/history 1") || !expect(L"STREAM_SUCCESS")) return 25;
-            if (!type_line(input, L"followup") || !expect(L"RESUME_SUCCESS")) return 23;
+            if (!type_line(input, L"followup") || !expect(L"RESUME_SUCCESS") || !ready_prompt(L"Done in")) return 23;
             if (!type_line(input, L"/prompt migrate") || !expect(L"Type yes:") ||
                 !type_line(input, L"yes") || !expect(L"Prompt migrated.")) return 52;
             if (!type_line(input, L"/runtime") || !expect(L"Microsoft FreeHand")) return 53;
-            if (!type_line(input, L"third task") || !expect(L"THIRD_SUCCESS")) return 28;
+            if (!type_line(input, L"third task") || !expect(L"THIRD_SUCCESS") || !ready_prompt(L"Done in")) return 28;
             if (!type_line(input, L"/context compact") || !expect(L"Type yes:")) return 29;
             if (!type_line(input, L"yes") || !expect(L"Summary installed")) return 30;
-            if (!type_line(input, L"after summary") || !expect(L"AFTER_SUCCESS")) return 31;
+            if (!type_line(input, L"after summary") || !expect(L"AFTER_SUCCESS") || !ready_prompt(L"Done in")) return 31;
             if (!type_line(input, L"/performance") || !expect(L"Session performance:")) return 39;
             if (!type_line(input, L"/history search followup") || !expect(L"[followup]")) return 40;
-            if (!type_line(input, L"/branch") || !expect(L"Branched to ")) return 41;
+            // The test driver and its child are alone in this private console.
+            if (!type_line(input,L"stall") || !expect(L"WAITING_STREAM")) return 84;
+            if (!type_keys(input,L"\033[200~draft\rtesX\033[201~") || !press(input,VK_LEFT) ||
+                !press(input,VK_DELETE) || !type_keys(input,L"t\r") || !in_dock(L"draft↵test│")) return 85;
+            if (!GenerateConsoleCtrlEvent(CTRL_C_EVENT,0) || !expect(L"Interrupted.")) return 86;
+            if (!ready_prompt(L"Stopped in")) return 91;
+            if (!ready_prompt(L"  test")) return 92;
+            if (!type_keys(input,L"!\r")) return 87;
+            auto deadline = GetTickCount64()+5000;
+            while (!fs::exists("working-marker") && GetTickCount64()<deadline) Sleep(15);
+            if (!fs::exists("working-marker") || !type_keys(input,L"nxt") || !press(input,VK_LEFT) ||
+                !press(input,VK_LEFT) || !in_dock(L"n│xt")) return 88;
+            if (!GenerateConsoleCtrlEvent(CTRL_C_EVENT,0) || !expect(L"Interrupted.") ||
+                !ready_prompt(L"Stopped in") || !ready_prompt(L"› nxt")) return 89;
+            if (!type_keys(input,L"e\r") || !in_dock(L"ctx ")) return 90;
+            deadline = GetTickCount64()+5000;
+            while (!fs::exists("finishing-marker") && GetTickCount64()<deadline) Sleep(15);
+            if (!fs::exists("finishing-marker") || !type_keys(input,L"/branch") || !in_dock(L"/branch│")) return 93;
+            std::ofstream("finish-turn") << "done";
+            if (!expect(L"RECOVERED") || !ready_prompt(L"Done in") || !ready_prompt(L"› /branch")) return 94;
+            if (!type_keys(input,L"\r") || !expect(L"Branched to ")) return 41;
         }
         if (!type_line(input, L"/quit") || WaitForSingleObject(child.get(), 5000) != WAIT_OBJECT_0) return 24;
         if (resume) return 0;

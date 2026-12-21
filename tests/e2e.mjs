@@ -378,19 +378,33 @@ try {
     answer(reply("THIRD_SUCCESS"));
     answer(reply("SYNTHETIC_HANDOFF"));
     answer(reply("AFTER_SUCCESS"));
+    queue.push(async (_, res) => {
+      res.writeHead(200, {"Content-Type": "text/event-stream"});
+      res.write(sse({type: "response.output_text.delta", delta: "WAITING_STREAM\n"}));
+      // The client must close this stream on Ctrl+C without a completed frame.
+    });
+    answer(call("interactive_stop", "echo ready > working-marker; sleep 40"));
+    answer(call("interactive_finish", "echo ready > finishing-marker; until test -f finish-turn; do sleep 0.1; done"));
+    answer(reply("RECOVERED"));
     const driver = spawn(path.resolve(process.argv[4]), [exe, base], {
       cwd: project, windowsHide: true, stdio: "inherit"
     });
     const [exit] = await once(driver, "close");
     assert.equal(exit, 0, "Interactive preference test failed");
-    assert.equal(requests.length - beforeConsole, 6, "Pasted lines must not trigger extra requests");
-    const first = requests.at(-6), resumed = requests.at(-4);
+    assert.equal(requests.length - beforeConsole, 10, "Drafts must not trigger extra requests");
+    const consoleTurns = requests.slice(beforeConsole, beforeConsole + 6);
+    const recovered = requests.at(-1).input;
+    assert.deepEqual(recovered.filter(item => item.role === "user").slice(-3).map(item => item.content[0].text),
+      ["stall", "draft\ntest!", "next"]);
+    assert.equal(recovered.filter(item => item.type === "function_call_output" &&
+      item.call_id === "interactive_stop" && item.output.includes("interrupted")).length, 1);
+    const first = consoleTurns.at(-6), resumed = consoleTurns.at(-4);
     assert.ok(first.input.some(item => item.content?.[0]?.text?.includes("line one\nline two\n\n/quit\n\tlast line")));
     assert.deepEqual(first.tools[0].parameters.required,["command","description"]);
     assert.equal(resumed.instructions,"saved console fixture");
-    assert.equal(requests.at(-3).instructions,first.instructions);
+    assert.equal(consoleTurns.at(-3).instructions,first.instructions);
     assert.ok(first.instructions.startsWith("You are a coding agent. You run inside a minimal framework:"));
-    const compacted = requests.at(-1);
+    const compacted = consoleTurns.at(-1);
     // The same unmodified Microsoft suffix applies after migration and manual compaction.
     assert.equal(first.instructions,compacted.instructions);
     const start = compacted.instructions.indexOf("\nThis is an interactive session");
@@ -401,8 +415,8 @@ try {
     assert.ok(!JSON.stringify(compacted.input).includes("old detail"));
     assert.ok(JSON.stringify(compacted.input).includes("RESUME_SUCCESS"));
     assert.ok(JSON.stringify(compacted.input).includes("THIRD_SUCCESS"));
-    assert.deepEqual(requests.at(-2).tools, []);
-    const last = requests.at(-4);
+    assert.deepEqual(consoleTurns.at(-2).tools, []);
+    const last = consoleTurns.at(-4);
     assert.equal(last.model, "fixture");
     assert.deepEqual(last.reasoning,{effort:'high',summary:'auto'});
     assert.ok(last.input.some(item => item.content?.[0]?.text?.includes("line one\nline two")));

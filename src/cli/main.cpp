@@ -166,25 +166,41 @@ BOOL WINAPI interrupt(DWORD code) {
 }
 
 class Interrupts {
+    std::mutex mutex_;
     std::stop_source stop_;
     std::jthread listener_;
 public:
-    Interrupts() {
-        interrupt_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    explicit Interrupts(bool interactive = false) {
+        interrupt_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (!interrupt_event || !SetConsoleCtrlHandler(interrupt, TRUE))
             throw std::runtime_error("Cannot register Ctrl+C handler.");
-        listener_ = std::jthread([this] {
-            WaitForSingleObject(interrupt_event, INFINITE);
-            stop_.request_stop();
+        // Some launchers start a process group with Ctrl+C ignored. The flag
+        // is inherited and takes precedence even over a registered handler.
+        if (interactive) SetConsoleCtrlHandler(nullptr,FALSE);
+        listener_ = std::jthread([this](std::stop_token done) {
+            while (WaitForSingleObject(interrupt_event, INFINITE) == WAIT_OBJECT_0) {
+                if (done.stop_requested()) break;
+                source().request_stop();
+            }
         });
     }
     ~Interrupts() {
         SetConsoleCtrlHandler(interrupt, FALSE);
+        listener_.request_stop();
         SetEvent(interrupt_event);
         listener_.join();
         CloseHandle(interrupt_event);
     }
-    std::stop_token token() const { return stop_.get_token(); }
+    std::stop_source source() {
+        std::lock_guard lock(mutex_);
+        return stop_;
+    }
+    std::stop_token token() { return source().get_token(); }
+    void rearm() {
+        // Never reuse a cancelled token for the next prompt or request.
+        std::lock_guard lock(mutex_);
+        stop_ = std::stop_source{};
+    }
 };
 
 void doctor(const Args& a, const fs::path& cwd) {
@@ -486,12 +502,16 @@ int run(Args& a, std::string& id) {
     std::unique_ptr<IProvider> provider;
     std::unique_ptr<IShell> shell;
     std::unique_ptr<ISessionStore> store;
-    Interrupts interrupts;
+    Interrupts interrupts(a.interactive);
     const bool live = !a.json && is_console(STD_OUTPUT_HANDLE);
     const bool ui = live && a.interactive && is_console(STD_ERROR_HANDLE) && env("TERM") != "dumb";
     Editor editor;
     ConsoleStyle style(ui && colors());
     Footer footer(ui, ui && colors());
+    auto while_working = [&](auto&& work) {
+        if (ui) editor.while_working(footer,interrupts.source(),work);
+        else work();
+    };
     PromptStatus prompt;
     prompt.project = utf8(cwd.filename());
     if (prompt.project.empty()) prompt.project = utf8(cwd);
@@ -601,7 +621,7 @@ int run(Args& a, std::string& id) {
             if (!runText.starts_with('\n')) runText.insert(0,1,'\n');
             afterTools = false;
         }
-        footer.before_text(runText);
+        auto writing = footer.before_text(runText);
         write(std::move(runText),false,runInk);
         runText.clear();
     };
@@ -939,8 +959,10 @@ int run(Args& a, std::string& id) {
                                 : make_provider(temporary_settings.base, std::move(temporary_settings.api_key), temporary_settings.opts.api, temporary_settings.opts.paper);
                         }
                         footer.show(prompt,"Summarizing older context",true);
-                        compact_context(active, store ? cfg.opts : temporary_settings.opts,
-                            store ? *provider : *summary_provider, interrupts.token(), emit);
+                        while_working([&] {
+                            compact_context(active, store ? cfg.opts : temporary_settings.opts,
+                                store ? *provider : *summary_provider, interrupts.token(), emit);
+                        });
                         footer.hide();
                         write("Summary installed. Two recent requests retained. /context history lists backups.\n");
                     }
@@ -1106,14 +1128,17 @@ int run(Args& a, std::string& id) {
             operation.clear();
             afterTools = false;
             auto started = std::chrono::steady_clock::now();
-            auto result = submit(cfg.opts, a.task, *store, *provider, *shell, interrupts.token(), emit,
-                [&](std::string_view text) {
-                    if (live) reply.finish(text);
-                    flush_text();
-                    if (!deferred.empty()) footer.hide();
-                    flush_timings();
-                    if (ui && !text.empty()) footer.show(prompt,"Writing");
-                }, open_workspace);
+            Result result;
+            while_working([&] {
+                result = submit(cfg.opts, a.task, *store, *provider, *shell, interrupts.token(), emit,
+                    [&](std::string_view text) {
+                        if (live) reply.finish(text);
+                        flush_text();
+                        if (!deferred.empty()) footer.hide();
+                        flush_timings();
+                        if (ui && !text.empty()) footer.show(prompt,"Writing");
+                    }, open_workspace);
+            });
             try { record_exchange(cfg, original_task, result, store->meta().value("turn", int64_t{}),
                                   workspace ? workspace->evidence() : Json(nullptr)); }
             catch (const std::runtime_error&) { footer.hide(); write("History archive write failed; session checkpoint retained.\n", true, Ink::warning); }
@@ -1138,10 +1163,15 @@ int run(Args& a, std::string& id) {
                     if (workspace->skipped()) write(std::format("  {} excluded from snapshot · /snapshots\n",workspace->skipped()),true,Ink::muted);
                 }
             }
-            if (!a.interactive || result.exit_code() == 130) return result.exit_code();
+            if (!a.interactive) return result.exit_code();
+            interrupts.rearm();
         } catch (const Cancelled&) {
             footer.hide();
-            return 130;
+            if (!a.interactive) return 130;
+            if (live) { reply.finish(); flush_text(); }
+            flush_timings();
+            write("Interrupted.\n", true, Ink::warning);
+            interrupts.rearm();
         } catch (const Json::exception&) {
             if (!a.interactive || !a.task.starts_with('/')) throw;
             footer.hide(); write("Invalid local data. Check your saved JSON.\n", true, Ink::error);
