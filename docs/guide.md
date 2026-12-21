@@ -80,7 +80,7 @@ Run `fhwin` in Windows Terminal and type `/help`. The two-line welcome shows you
 | Command | Behavior |
 | --- | --- |
 | `/prompt` | Show the system instructions in use or the saved session selected for resume. Before creation, show the template with its two placeholders. This is not the tool schema, conversation or transient memory. |
-| `/runtime` | Show the profile, prompt match, tool and transcript format, first-message prefix, progress reminders, summaries, meter and snapshots. No provider request. |
+| `/runtime` | Show the profile, prompt match, tool and transcript format, first-message prefix, summaries, meter and snapshots. No provider request. |
 | `/prompt migrate` | After `yes`, back up this session’s prompt under `.state/prompt-<id>.md` and adopt the current base for subsequent calls. No transcript conversion, new model, replay or history deletion. Backups are private; to revert, close the session and copy the backup over its `prompt.md`. |
 | `/model` | Select by number or type a Responses model ID. ChatGPT lists visible models from the service. API/custom endpoints accept the model ID you supply. `/model default` removes the project override. Changing model starts a new session, keeping the old one resumable. |
 | `/thinking` | Pick `default`, `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `/thinking high` changes the next request without resetting history. New sessions use `high` unless configured. `default` omits `reasoning.effort` and the optional summary request. Support varies by model and provider. |
@@ -89,7 +89,7 @@ Run `fhwin` in Windows Terminal and type `/help`. The two-line welcome shows you
 | `/tools` | Toggle result previews. `/tools on` expands completed command results, `/tools off` collapses them, `/tools last` displays the latest preview. Output can include sensitive data. |
 | `/status` | Show sign-in and current session settings. |
 
-In standard interactive sessions, `/prompt` shows the base plus Microsoft’s interactive and progress instructions. After five silent model replies or 60 seconds with a silent reply, the next existing request can carry a reminder. At most three reminders are sent until the assistant speaks. No timer starts an extra model call. `/runtime` shows whether these additions apply. They never rewrite `prompt.md`, and are disabled for `-p`, `--paper` and saved custom prompts.
+Standard interactive and `-p` sessions use the same Microsoft FreeHand base prompt. The CLI resolves the transcript path and image format without appending interactive instructions or sending progress reminders. `/prompt` displays the instructions sent to the model. Existing custom prompts are preserved.
 
 Use `--no-project-context` to omit the working-directory and trusted project-file prefix on the first user message without disabling workspace recovery. It does not remove existing messages. A new branch gets the current base prompt with its own path; resuming an existing session keeps its saved prompt.
 

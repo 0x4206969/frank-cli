@@ -1,5 +1,4 @@
 #include "core/context.hpp"
-#include "core/interactive.hpp"
 #include "core/workspace.hpp"
 #include "core/timeline.hpp"
 #include "core/agent.hpp"
@@ -53,7 +52,7 @@ bool replayable(const Json& item) {
     return content != item.end() && content->is_string() && !content->get_ref<const std::string&>().empty();
 }
 
-Json request_for(const Options& opts, const RequestPrompt& prompt, const Json& history) {
+Json request_for(const Options& opts, const Json& history) {
     Json input = Json::array();
     auto tools = tool_specs("the current Git for Windows user", opts.interactive && !opts.paper);
     if (opts.control_window) {
@@ -73,7 +72,7 @@ Json request_for(const Options& opts, const RequestPrompt& prompt, const Json& h
         item.erase("id");
         input.push_back(std::move(item));
     }
-    Json request = {{"model", opts.model}, {"instructions", prompt.instructions},
+    Json request = {{"model", opts.model}, {"instructions", opts.instructions},
             {"tools", std::move(tools)}, {"store", false}, {"stream", !opts.paper || opts.chatgpt},
             {"include", Json::array({"reasoning.encrypted_content"})}};
     request["input"] = std::move(input);
@@ -230,8 +229,6 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
     store.reconcile();
     store.append(message("user", text));
     meta["status"] = "running";
-    const auto prompt = request_prompt(opts);
-    ProgressReminder progress(Clock::now());
     unsigned empty = 0;
     bool retried_edit = false, recovering = false;
     for (unsigned attempt = 0; attempt < opts.max_turns;) {
@@ -260,13 +257,7 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
         bool displayed = false;
         try {
             timeline.begin("prepare");
-            if (prompt.progress) {
-                if (auto note = progress.note(Clock::now()); !note.empty()) {
-                    store.append(message("developer", note));
-                    store.checkpoint();
-                }
-            }
-            auto request = request_for(opts, prompt, store.items());
+            auto request = request_for(opts, store.items());
             response = timeline.respond(provider, request, stop, [&](const Json& event) {
                 if (event.at("type") == "text" && event.at("text") != "") displayed = true;
                 if (emit) emit(event);
@@ -337,7 +328,6 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
             continue;
         }
         empty = 0;
-        if (prompt.progress) progress.observe(parsed.reply, Clock::now());
         if (on_reply) {
             timeline.begin("render_tail");
             on_reply(parsed.reply);

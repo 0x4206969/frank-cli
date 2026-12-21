@@ -20,7 +20,6 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(root.resolve() / 'src/freehand/runtime'))
 import agent
 import compaction as c
-import progress
 import providers
 
 cases, expected = [], []
@@ -43,14 +42,6 @@ for status, code, body in [(413, '', ''), (400, 'context_length_exceeded', ''), 
                            (400, '', 'input token count 500 exceeds the maximum'), (422, '', 'unsupported model'),
                            (413, '', 'too many requests'), (400, '', 'context_window limit exceeded')]:
     compare('overflow', c.overflow(SimpleNamespace(body=body, status=status, code=code)), status=status, code=code, body=body)
-now = 0
-reminder = progress.Reminder(clock=lambda: now)
-steps = [[i, ''] for i in range(1, 24)] + [[25, 'Hi'], [84, ''], [85, ''], [145, '']]
-notes = []
-for now, reply in steps:
-    reminder.observe(reply)
-    notes.append(reminder.note() or '')
-compare('progress', notes, steps=steps)
 
 # No Agent construction: no credentials, subprocesses or provider connections.
 a = object.__new__(agent.Agent)

@@ -34,7 +34,6 @@ Do not infer model quality, server throughput, or normalized paper speed from lo
 | Microsoft function | Native implementation | Tested surface |
 |---|---|---|
 | `agent.tool_specs`, `agent.truncate_middle` | `core/agent_loop.cpp`, `win32/shell.cpp` | Both schemas, UTF-8 limits and file references |
-| `progress.Reminder` | `core/interactive.cpp` | Silence, rearming, reset and reminder cap |
 | `base_model`, `PRICING`, `Agent._rates` | `core/pricing.cpp`, `core/meter.cpp` | 52 built-in models with direct and gateway names; exact boundary and first token above it, including nonstandard thresholds |
 | `Agent.account`, `Agent.status_line` | `core/meter.cpp` | Reported costs, model calls and status formatting with a fixed clock |
 | `compaction.estimate`, `prepare`, `prompt`, `overflow` | `core/compaction.cpp` | Cut, retained items, previous summary, split prompts, tool/result pairing and provider errors |

@@ -1,6 +1,5 @@
 // Real CLI, real Git Bash, synthetic Responses service. No external API or credentials.
 import {expectedPrompt} from './prompt.mjs';
-import {createHash} from 'node:crypto';
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
@@ -412,14 +411,12 @@ try {
     assert.deepEqual(first.tools[0].parameters.required,["command","description"]);
     assert.equal(resumed.instructions,"saved console fixture");
     assert.equal(consoleTurns.at(-3).instructions,first.instructions);
-    assert.ok(first.instructions.startsWith("You are a coding agent. You run inside a minimal framework:"));
+    // The test driver creates a private session. Only its path varies in the pinned base prompt.
+    const session = first.instructions.match(/Your editable context is stored in (.+)\/transcript\.json\./);
+    assert.ok(session);
+    assert.equal(first.instructions, expectedPrompt(session[1]));
     const compacted = consoleTurns.at(-1);
-    // The same unmodified Microsoft suffix applies after migration and manual compaction.
     assert.equal(first.instructions,compacted.instructions);
-    const start = compacted.instructions.indexOf("\nThis is an interactive session");
-    assert.ok(start > 0);
-    assert.equal(createHash('sha256').update(compacted.instructions.slice(start)).digest('hex'),
-      '6ed908f5ba10691d166462eb85282d5439bb81532e3416fc002a16443a3dce79');
     assert.ok(compacted.input[0].content[0].text.includes("SYNTHETIC_HANDOFF"));
     assert.ok(!JSON.stringify(compacted.input).includes("old detail"));
     assert.ok(JSON.stringify(compacted.input).includes("RESUME_SUCCESS"));

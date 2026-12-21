@@ -1,5 +1,4 @@
 #include "cli/runtime.hpp"
-#include "core/interactive.hpp"
 #include "cli/context_view.hpp"
 #include "cli/workspace_view.hpp"
 #include "cli/performance.hpp"
@@ -783,8 +782,7 @@ int run(Args& a, std::string& id) {
                     } else if (cmd == "/prompt" && arg.empty()) {
                         write(options.session.empty() ? "Base template (path and image label resolved on creation):\n"
                                                       : "Session system instructions:\n", true, Ink::heading);
-                        const auto effective = request_prompt(options);
-                        write(effective.instructions + (effective.instructions.ends_with('\n') ? "" : "\n"));
+                        write(options.instructions + (options.instructions.ends_with('\n') ? "" : "\n"));
                     } else if (cmd == "/prompt" && arg == "migrate") {
                         if (options.session.empty() || options.control_window)
                             throw std::invalid_argument("Select a non-control session first.");

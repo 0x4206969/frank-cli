@@ -41,7 +41,6 @@ add_library(fhcore STATIC
     src/cli/viewer.cpp
     src/cli/context_view.cpp
     src/core/agent_loop.cpp
-    src/core/interactive.cpp
     src/core/context.cpp
     src/core/compaction.cpp
     src/core/meter.cpp

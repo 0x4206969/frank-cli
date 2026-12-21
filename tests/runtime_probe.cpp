@@ -1,7 +1,6 @@
 // Test only: compare pure runtime functions, without a provider, shell or real session.
 #include "core/agent.hpp"
 #include "core/compaction.hpp"
-#include "core/interactive.hpp"
 #include <iostream>
 
 using namespace fh;
@@ -12,16 +11,6 @@ Json evaluate(const Json& test) {
     if (op == "tools") return tool_specs(test.at("user").get<std::string>(), test.at("interactive"));
     if (op == "truncate") return truncate_middle(test.at("text"), test.at("limit"), test.at("path").get<std::string>());
     if (op == "overflow") return c::overflow(test.at("status"), test.at("code").get<std::string>(), test.at("body").get<std::string>());
-    if (op == "progress") {
-        ProgressReminder progress(Clock::time_point{});
-        Json notes = Json::array();
-        for (auto& step : test.at("steps")) {
-            auto now = Clock::time_point{} + std::chrono::seconds(step[0].get<int>());
-            progress.observe(step[1].get<std::string>(), now);
-            notes.push_back(progress.note(now));
-        }
-        return notes;
-    }
     if (op == "pricing") {
         Options opts;
         opts.model = test.at("model");
