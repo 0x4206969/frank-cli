@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeHand · Terminal preview</title>
+<style>
+:root {color-scheme:dark;--bg:#0e0e13;--ink:#e7e6ef;--sub:#a09eb0;--violet:#c3a6ff;--green:#87dfbd;--red:#ff9999;--line:#2c2b37;--blue:#94c8fb}
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--ink);font:clamp(14px,1.14vw,18px)/1.52 'Cascadia Mono',Consolas,monospace;font-variant-ligatures:none}
+main {width:min(100%,128ch);margin:auto;min-height:100dvh;padding:1.3lh clamp(14px,3vw,48px) 1lh;display:flex;flex-direction:column}
+button,textarea {background:none;border:none;color:inherit;font:inherit;padding:0;text-align:left}
+button,summary {cursor:pointer}
+button:hover,summary:hover {color:white;background:#ffffff09}
+:focus-visible {outline:1px solid var(--violet);outline-offset:2px}
+.line,summary,.left {display:flex;align-items:center;gap:1.2ch}
+.line {justify-content:space-between;flex-wrap:wrap;row-gap:.2lh}
+.left {flex-wrap:wrap;row-gap:0}
+.push {margin-left:auto}
+.dim,.time,.hint {color:var(--sub)}
+.violet,header b {color:var(--violet)}
+.green {color:var(--green)}
+.red {color:var(--red)}
+.blue {color:var(--blue)}
+header {border-bottom:1px solid var(--line);padding-bottom:.8lh;margin-bottom:1.1lh}
+header svg {width:2.6ch;height:2.6ch;fill:var(--violet)}
+header b {font-size:1.1em}
+header .dim,footer .line {font-size:.92em}
+.request {padding:.62lh 1.5ch;margin-bottom:.85lh}
+.request b {color:var(--violet);margin-right:1ch}
+section {margin-bottom:1lh}
+section p {margin:0 0 .7lh}
+.ops {margin:.8lh 0 1lh}
+details {background:#141b1d;border-left:2px solid #33564c;margin:.15lh 0}
+summary {padding:.22lh 1.25ch;list-style:none}
+summary::-webkit-details-marker {display:none}
+summary:after {content:'›';color:var(--sub)}
+details[open]>summary:after {transform:rotate(90deg)}
+summary .verb {width:5ch;flex-shrink:0;color:#e5ebe8}
+summary .name {overflow-wrap:anywhere;min-width:0;color:var(--green)}
+.time {margin-left:auto;white-space:nowrap}
+.fail {background:#26191f;border-color:#a85c6b}
+.fail .name {color:#ffb5ad}
+.fail .time {color:var(--red)}
+pre {font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:.4lh 2ch .55lh 4ch;color:#b9bbc9;background:#0002}
+.reply {max-width:84ch;overflow-wrap:anywhere}
+.review {margin:.85lh 0 0;border-block:1px solid var(--line);padding:.38lh 0}
+.review .line {padding:0 1.2ch .18lh}
+.review details {background:none;border:0;margin:0}
+.review summary {padding-block:.12lh}
+.review summary:before {content:'M';color:#eeca87}
+.plus,.minus {min-width:3ch;text-align:right}
+.plus {color:var(--green);margin-left:auto}
+.minus {color:var(--red)}
+.review pre {background:#121219;padding:.55lh 1ch}
+.review pre span {display:block;padding:0 1ch}
+.add {color:var(--green);background:#152622}
+.del {color:#ffb6ba;background:#311e25}
+footer {margin-top:auto;position:sticky;bottom:0;background:var(--bg);padding:.55lh 0 .25lh;box-shadow:0 -1lh 1lh var(--bg)}
+.status {margin-bottom:.32lh;min-height:1lh}
+.composer {display:flex;align-items:start;gap:1ch;padding:.36lh .6ch}
+.composer:focus-within b {color:var(--ink)}
+textarea {display:block;flex:1;resize:none;min-width:0;outline:none!important;caret-color:var(--violet);height:1lh;max-height:5lh}
+textarea::placeholder {color:#918d9f}
+#palette {margin-bottom:.4lh;max-height:30dvh;overflow:auto;background:#181721}
+#palette button {display:flex;justify-content:space-between;width:100%;padding:.28lh 1ch;gap:1ch}
+#palette button.selected {background:#322746;color:var(--violet)}
+.meta {margin-top:.55lh}
+.meter {letter-spacing:-.08em;color:#494659}
+[hidden] {display:none!important}
+@media (max-height:820px) {main{padding-block:.7lh}header{margin-bottom:.7lh;padding-bottom:.5lh}.ops,.review{margin-block:.52lh}section{margin-bottom:.5lh}}
+@media (max-width:690px) {body{font-size:13px}main{padding-inline:12px}.left,.line,summary{column-gap:.8ch}.optional,.verb{display:none}.review summary{padding-inline:.4ch}header .dim{font-size:.86em}footer .line{font-size:.86em}summary{padding-inline:.6ch}pre{padding-left:1ch}.request{padding-inline:1ch}.meta{row-gap:.35lh}}
+</style>
+<main>
+  <header class="line">
+    <div class="left"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h18l-3 5H2zm0 7h13l-3 5H2zm0 7h6l-3 5H2z"/></svg><b>FreeHand</b><span class="dim optional">/</span><span class="dim optional">freehand-windows</span></div>
+    <div class="left dim">Local preview <button class="violet" id="replay">▷ Replay</button></div>
+  </header>
+  <section>
+    <div class="request"><b>›</b>Keep my draft when I close the file browser with Esc.</div>
+    <p data-step>I’ll reproduce it with a half-written prompt and check where Esc clears the text.</p>
+    <div class="ops">
+      <details data-step><summary><span class="green">✓</span><span class="verb">Read</span><span class="name">src/cli/console.cpp</span><span class="time">0.1s</span></summary><pre>Esc clears the editor even when the browser handled the key.</pre></details>
+      <details class="fail" data-step><summary><span class="red">×</span><span class="verb">Test</span><span class="name">Draft lost after Esc</span><span class="time">exit 1 · 0.6s</span></summary><pre>$ ctest -R draft_after_escape
+Expected: “Also test pasting”
+Received: “”</pre></details>
+      <details data-step><summary><span class="green">✓</span><span class="verb">Edit</span><span class="name">console.cpp <span class="dim">+ 1 test</span></span><span class="time">0.3s</span></summary><pre>Return focus to the editor without forwarding Esc. Check that the draft and cursor are unchanged.</pre></details>
+      <details data-step><summary><span class="green">✓</span><span class="verb">Test</span><span class="name">4 passed<span class="optional"> · 0 failed</span></span><span class="time">1.2s</span></summary><pre>$ ctest -R editor
+✓ draft_after_escape
+✓ empty_draft
+✓ multiline_draft
+✓ escape_in_editor</pre></details>
+    </div>
+    <div data-step class="reply"><b>Esc now closes the browser without clearing your draft.</b><br>Your cursor stays where you left it. Press Esc again in the editor to clear the prompt.</div>
+    <div class="review" data-step>
+      <div class="line"><div class="left"><b>2 changed files</b><span class="green">+9</span><span class="red">−1</span></div><button id="diff" class="violet">/diff</button></div>
+      <details><summary>src/cli/console.cpp<span class="plus">+3</span><span class="minus">−1</span></summary><pre>@@ handle_escape
+<span class="del">- if (browser.open()) browser.close();</span><span class="add">+ if (browser.open()) {
++     browser.close(); return;
++ }</span>  editor.clear();</pre></details>
+      <details><summary>tests/terminal_test.cpp<span class="plus">+6</span><span class="minus">−0</span></summary><pre>@@ draft_after_escape
+<span class="add">+ editor.type("Also test pasting");
++ editor.left();
++ browser.open_files();
++ press_escape();
++ CHECK(editor.text() == "Also test pasting");
++ CHECK(editor.cursor() == 16);</span></pre></details>
+    </div>
+  </section>
+  <footer>
+    <div class="line status"><span class="green" id="status" role="status">✓ Done in 12s</span><button class="dim" id="commands">/ commands</button></div>
+    <div id="palette" hidden></div>
+    <div class="composer"><b class="violet">›</b><textarea id="draft" aria-label="Preview draft" autofocus rows="1" placeholder="Ask a follow-up…" spellcheck="false"></textarea></div>
+    <div class="line meta"><div class="left"><span>gpt-5.4</span><span class="dim">high ·</span><span class="blue">freehand-windows</span><span class="dim">⑂ main</span></div><div class="left dim"><span class="meter"><span class="violet">━━</span>━━━━━━━━</span>ctx 18% <span class="optional">· 12.4k tokens</span></div></div>
+  </footer>
+</main>
+<script>
+const $ = s=>document.querySelector(s);
+const draft=$('#draft'), palette=$('#palette'), statusLine=$('#status');
+const tools=[...document.querySelectorAll('.ops details')], files=[...document.querySelectorAll('.review details')];
+const steps=[...document.querySelectorAll('[data-step]')];
+const done='✓ Done in 12s';
+let timer, playing=false, selected=0, matches=[];
+function positionView() {
+  const footer=$('footer');
+  document.querySelector('main').style.paddingBottom='';
+  if(footer.offsetTop+footer.offsetHeight>innerHeight) window.scrollTo(0,document.documentElement.scrollHeight);
+}
+function toggle(rows) {
+  finish();
+  const open=rows.some(row=>!row.open);
+  for(const row of rows) row.open=open;
+  if(open) rows[0].scrollIntoView({block:'center'});
+}
+function finish(){
+  clearTimeout(timer);playing=false;
+  for(const step of steps) step.hidden=false;
+  $('#replay').textContent='▷ Replay';statusLine.textContent=done;
+}
+function replay(){
+  if(playing){finish();return;}
+  palette.hidden=true; playing=true;
+  for(const row of [...tools,...files]) row.open=false;
+  for(const step of steps) step.hidden=true;
+  $('#replay').textContent='» Finish';
+  const messages=['Reading the editor…','Running a regression test…','Reproduced · fixing Esc…','Checking the fix…','Writing…','Collecting changes…'];
+  let i=0;
+  function tick(){
+    if(i===steps.length){finish();return;}
+    steps[i].hidden=false;statusLine.textContent=messages[i++];
+    positionView();timer=setTimeout(tick,850);
+  }
+  tick();
+}
+const actions=[['/diff','Toggle file changes',()=>toggle(files)],['/tools','Toggle command output',()=>toggle(tools)],['/replay','Replay this example',replay]];
+function menu(prefix=''){
+  matches=actions.filter(([name])=>name.startsWith(prefix));selected=0;
+  palette.hidden=!matches.length;palette.replaceChildren();
+  matches.forEach(([name,desc],i)=>{
+    const b=document.createElement('button');b.innerHTML=`<span>${name}</span><span class="dim">${desc}</span>`;
+    if(!i)b.className='selected';b.onclick=()=>choose(i);palette.append(b);
+  });
+}
+function size(){draft.style.height='1lh';draft.style.height=draft.scrollHeight+'px'}
+function choose(i){
+  palette.hidden=true;
+  if(draft.value.startsWith('/')) draft.value='';
+  size();draft.focus({preventScroll:true});matches[i][2]();
+}
+$('#commands').onclick=()=>{if(palette.hidden)menu();else palette.hidden=true;draft.focus()};
+$('#diff').onclick=()=>toggle(files);
+$('#replay').onclick=replay;
+files.forEach(row=>row.ontoggle=()=>$('#diff').textContent=files.every(r=>r.open)?'Collapse':'/diff');
+draft.oninput=()=>{
+  size();if(draft.value.startsWith('/')) menu(draft.value);else palette.hidden=true;
+  if(!playing)statusLine.textContent=draft.value?'Local draft · nothing is sent':done;
+};
+draft.onkeydown=e=>{
+  if(e.isComposing)return;
+  if(!palette.hidden){
+    if(e.key==='Escape'){e.preventDefault();palette.hidden=true;return;}
+    if(['ArrowUp','ArrowDown'].includes(e.key)){
+      e.preventDefault();palette.children[selected].className='';
+      selected=(selected+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length;
+      palette.children[selected].className='selected';return;
+    }
+    if(e.key==='Enter'){e.preventDefault();choose(selected);return;}
+  }
+  if(e.key==='Escape'){draft.value='';draft.oninput()}
+  if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();statusLine.textContent='Preview only · draft kept locally';}
+};
+</script>
+</html>

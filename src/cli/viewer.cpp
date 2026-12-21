@@ -70,6 +70,7 @@ int browse(const std::string& title, const std::vector<std::string>& rows,
     rebuild(selected);
     Console con;
     if (!con.open()) throw std::runtime_error("Full-screen browser unavailable; use explicit command arguments.");
+    const bool color = !GetEnvironmentVariableW(L"NO_COLOR",nullptr,0);
     bool dirty = true;
     SMALL_RECT last{};
     size_t offset = 0;
@@ -87,24 +88,42 @@ int browse(const std::string& title, const std::vector<std::string>& rows,
             top = std::clamp(top, std::max(0, pos - page + 1), pos);
             top = std::min(top, std::max(0, count - page));
             std::vector<CHAR_INFO> cells(static_cast<size_t>(w) * h);
-            auto draw = [&](int y, std::wstring_view s, WORD attr) {
+            const WORD normal = info.wAttributes;
+            const WORD emphasis = color && !(normal & 0xF0) ? WORD(normal | FOREGROUND_INTENSITY) : normal;
+            // No reverse-video or blue status strip. Selection must also be
+            // visible on a monochrome console, independent of diff colors.
+            auto draw = [&](int y, std::wstring_view s, WORD attr, int indent = 0, bool current = false) {
                 for (int x = 0; x < w; ++x) {
                     auto& cell = cells[static_cast<size_t>(y) * w + x];
-                    wchar_t c = static_cast<size_t>(x) < s.size() ? s[x] : L' ';
+                    int column = x-indent;
+                    wchar_t c = column >= 0 && static_cast<size_t>(column) < s.size() ? s[column] : L' ';
+                    if (current && !x) c = L'→';
                     cell.Char.UnicodeChar = c < 32 || (c >= 127 && c <= 159) ? L' ' : c;
                     cell.Attributes = attr;
                 }
             };
             for (int y = 0; y < h - 2; ++y) {
                 int i = top + y;
+                bool current = i == pos && i < count;
                 auto line = i < count ? std::wstring_view(lines[matches[i]]) : std::wstring_view{};
-                WORD attr = line.starts_with(L'+') ? 0x0A : line.starts_with(L'-') ? 0x0C : 0x07;
-                draw(y, line.substr(std::min(offset,line.size())), i == pos && i < count ? 0x70 : attr);
+                WORD attr = current ? emphasis : normal;
+                if (color && !(normal & 0xF0)) {
+                    if (line.starts_with(L'+')) attr = 0x0A;
+                    if (line.starts_with(L'-')) attr = 0x0C;
+                }
+                draw(y,line.substr(std::min(offset,line.size())),attr,2,current);
             }
-            if (h >= 2) draw(h - 2, std::to_wstring(count ? pos + 1 : 0) + L"/" +
-                std::to_wstring(count) + L"  Enter select  Esc cancel  " + heading, 0x1F);
-            std::wstring prompt = L"Filter: " + filter;
-            draw(h - 1, std::wstring_view(prompt).substr(prompt.size() > static_cast<size_t>(w) ? prompt.size() - w : 0), 0x0F);
+            if (!count && h >= 3) draw(0,L"  No matches",normal);
+            if (h >= 2) {
+                auto label = L"  " + std::to_wstring(count ? pos+1 : 0) + L"/" + std::to_wstring(count) + L"  " + heading;
+                std::wstring_view keys = L"Enter select · Esc back";
+                if (label.size()+keys.size()+2 <= static_cast<size_t>(w)) {
+                    label.resize(w-keys.size(),L' '); label += keys;
+                }
+                draw(h-2,label,normal);
+            }
+            std::wstring prompt = L"› Filter  " + filter;
+            draw(h-1,std::wstring_view(prompt).substr(prompt.size() > static_cast<size_t>(w) ? prompt.size()-w : 0),emphasis);
             last = rect;
             COORD size{static_cast<SHORT>(w), static_cast<SHORT>(h)};
             if (!WriteConsoleOutputW(con.screen, cells.data(), size, {0, 0}, &rect)) {

@@ -65,7 +65,11 @@ Use `-p -` to read UTF-8 input from stdin. In PowerShell 7, for example, run `Ge
 
 ### Interactive controls
 
-Run `fhwin` in Windows Terminal and type `/help`. The startup banner and live status row show the model, thinking effort and persistence. While a task runs, the row shows activity, total tokens, last context size, and estimated API cost or plan status. Counts update when the provider returns usage. The editor supports Left/Right, Home/End, Delete, Escape to clear, Up/Down for in-memory prompt history, and Tab to cycle slash-command completions. Shift+Enter (or Ctrl+J if your terminal maps Shift+Enter to Enter) inserts a newline, shown as `↵` in the draft. Enter submits.
+Run `fhwin` in Windows Terminal and type `/help`. The two-line welcome shows your project and sign-in method without printing your account email. Use `/status` for account details. The borderless prompt shows status and shortcuts above your draft. The footer shows the model, thinking effort, project, branch and usage as space permits. With `/context auto` enabled, the percentage is relative to the configured trim threshold, not a guessed model limit. While a task runs, the row shows activity, total tokens, last context size, and estimated API cost or plan status. Counts update when the provider returns usage.
+
+**Find a command:** Type `/` and a name prefix. If no command starts with your search, FreeHand searches descriptions, too: try `/reasoning` for `/thinking` or `/checkpoint` for `/snapshot` and `/snapshots`. Use Up/Down to select and Tab to fill or cycle. Enter fills a partial match first; it only runs a command already in the draft. Esc undoes a completion or closes the suggestions.
+
+**Editing a draft:** Shift+Enter (or Ctrl+J if your terminal maps Shift+Enter to Enter) inserts a newline. Enter submits. The composer wraps and grows to five rows before scrolling. Up/Down move between lines, including wrapped lines. Up on the first line and Down on the last browse prompt history. Returning to your draft restores the cursor. Left/Right, Home/End and Delete edit the draft; Esc clears it when the suggestions are closed. Tab cycles slash-command completions.
 
 | Command | Behavior |
 | --- | --- |
@@ -132,7 +136,7 @@ Automatic recall is **off on startup**. `/memory auto notes` asks permission to 
 
 ### Console browser
 
-`/browse` opens the conversation in a temporary full-screen Windows console buffer. `/browse sessions` selects a project session; `/browse diff` selects a changed file and shows changed lines; `/browse tools` inspects the last tool result. Type to filter, use arrows, Page Up/Down, Home/End or the mouse wheel, Left/Right for long lines, Enter to select, Esc to return. `/model`, `/thinking` and `/theme` use the same picker. `/model NAME` still accepts custom IDs. Choose `default`, `violet` or `contrast` for the project palette. Ctrl+V or Shift+Insert pastes a draft where the host terminal passes those keys through. The normal live transcript still uses native console scrollback and the existing line editor.
+`/browse` opens the conversation in a temporary full-screen Windows console buffer. `/browse sessions` selects a project session; `/browse diff` selects a changed file and shows changed lines; `/browse tools` inspects the last tool result. Type to filter, use arrows, Page Up/Down, Home/End or the mouse wheel, Left/Right for long lines, Enter to select, Esc to return. `/model`, `/thinking` and `/theme` use the same picker. `/model NAME` still accepts custom IDs. The default palette is `titanium`, with warm gold prompt markers, a muted activity log, and terminal-native body text, adapted from [Tern’s bundled Oh My Pi colors](https://github.com/stencil-hq/tern/blob/5803524438263d8d76024bfbcf373c4b27eaf4f1/app/tern/themes/omp.json). Switch with `/theme titanium` (also `/theme default`), `/theme violet` or `/theme contrast`. Ctrl+V or Shift+Insert pastes a draft where the host terminal passes those keys through. The normal live transcript still uses native console scrollback and the existing line editor.
 
 ### Parallel workers (explicit host execution)
 
@@ -270,8 +274,8 @@ For end-to-end testing from source, see [paired runtime comparisons and coding t
 | `/timeline` | Replay the last submission, in chronological order. |
 | `/timeline all` | Replay the whole session, with a UTC heading for each submission. |
 | `/timeline live` | Print every action as it finishes, including checkpoints and output saves. |
-| `/timeline brief` | Show provider attempts, retry waits, Bash calls and a summary (default). |
-| `/timeline off` | Hide live timings; continue recording. |
+| `/timeline brief` | Show provider attempts, retry waits, Bash calls and a summary (default outside the interactive editor). |
+| `/timeline off` | Hide detailed timings; keep the compact tool rows and elapsed time (interactive default). Timings are still recorded. |
 
 While an answer is streaming, the CLI holds timing lines until the response ends so that they don't break up the text. The busy indicator also shows time spent in the current activity. For `-p`, timing lines go to stderr. `--json` includes `timing` and `timing_summary` events before the final `result`. You can inspect a session offline without submitting another task:
 

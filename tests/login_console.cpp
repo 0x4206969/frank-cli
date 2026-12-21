@@ -35,6 +35,18 @@ bool type_keys(HANDLE input, std::wstring_view line) {
         && written == events.size();
 }
 
+bool press(HANDLE input, WORD key) {
+    INPUT_RECORD events[2]{};
+    for (auto& event : events) {
+        event.EventType = KEY_EVENT;
+        event.Event.KeyEvent.wVirtualKeyCode = key;
+        event.Event.KeyEvent.wRepeatCount = 1;
+    }
+    events[0].Event.KeyEvent.bKeyDown = TRUE;
+    DWORD written = 0;
+    return WriteConsoleInputW(input,events,2,&written) && written == 2;
+}
+
 bool type_line(HANDLE input, std::wstring line) {
     return type_keys(input, line + L'\r');
 }
@@ -49,6 +61,42 @@ std::wstring screen() {
     if (!ReadConsoleOutputCharacterW(out, text.data(), length, {0, 0}, &n)) return {};
     text.resize(n);
     return text;
+}
+
+// A viewport-only resize may not deliver a buffer event. With the slash
+// menu open, wait for the right-aligned hint to reflow without another key.
+bool resize_menu() {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO original{};
+    if (!GetConsoleScreenBufferInfo(out,&original)) return false;
+    auto resize = [&](SMALL_RECT rect) {
+        if (!SetConsoleWindowInfo(out,TRUE,&rect)) return false;
+        auto until = GetTickCount64()+3000;
+        do {
+            Sleep(15);
+            CONSOLE_SCREEN_BUFFER_INFO info{};
+            if (!GetConsoleScreenBufferInfo(out,&info)) return false;
+            auto text = screen();
+            auto pos = text.find(L"› /the");
+            size_t stride = info.dwSize.X;
+            if (pos == text.npos || pos < 2*stride) continue;
+            auto state = text.substr(pos-2*stride,stride);
+            auto menu = text.substr(pos-stride,stride);
+            std::wstring meta(stride,L' ');
+            DWORD n = 0;
+            COORD below{0,static_cast<short>(info.dwCursorPosition.Y+1)};
+            if (!ReadConsoleOutputCharacterW(out,meta.data(),info.dwSize.X,below,&n)) continue;
+            auto hint = text.find(L"Terminal colors");
+            if (info.dwCursorPosition.X == 6 && static_cast<size_t>(info.dwCursorPosition.Y) == pos/stride &&
+                hint != text.npos && hint == text.rfind(L"Terminal colors") && text.find(L"FreeHand") != text.npos &&
+                state.find(L"Esc close") == static_cast<size_t>(rect.Right-rect.Left)-wcslen(L"Esc close") &&
+                menu.starts_with(L"→ /theme") && meta.find(L"ctx 0") != meta.npos) return true;
+        } while (GetTickCount64() < until);
+        return false;
+    };
+    auto narrow = original.srWindow;
+    narrow.Right = narrow.Left+42;
+    return resize(narrow) && resize(original.srWindow);
 }
 
 int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
@@ -97,7 +145,12 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
         return false;
     };
 
-    if (!expect(L"> ")) return 6;
+    // Transient composer rows are replaced when the draft is submitted.
+    // Only advance the transcript search offset past committed content.
+    if (!expect(L"FreeHand")) return 6;
+    auto committed = cursor;
+    if (!expect(resume ? L"› Ask a follow-up" : L"› What would you like to work on?")) return 56;
+    cursor = committed;
     if (resume && WaitForSingleObject(ready.get(),1000) != WAIT_OBJECT_0) return 46;
     if (!base.empty()) {
         if (!resume) {
@@ -106,7 +159,14 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_line(input, L"/model fixture") || !expect(L"Model: fixture")) return 19;
             if (!type_line(input, L"/thi\t high") || !expect(L"Thinking: high")) return 20;
             if (!type_line(input, L"/persist on") || !expect(L"Project persistence: on")) return 21;
-            if (!type_line(input, L"line one\nline two") || !expect(L"STREAM_SUCCESS")) return 22;
+            if (!type_line(input, L"line one\nline two") || !expect(L"exit 1,") || !expect(L"STREAM_SUCCESS")) return 22;
+            if (!expect(L"1 changed file") || !expect(L"+1") || !expect(L"preview.txt") || !expect(L"Done in")) return 58;
+            // Browsing history from the middle of a draft restores the caret too.
+            committed = cursor;
+            if (!type_keys(input,L"ab") || !press(input,VK_LEFT) || !press(input,VK_UP) || !expect(L"› line one")) return 64;
+            cursor = committed;
+            if (!press(input,VK_DOWN) || !type_keys(input,L"!") || !expect(L"› a!b") || !press(input,VK_ESCAPE)) return 65;
+            cursor = committed;
         } else {
             if (!type_line(input, L"/runtime") || !expect(L"legacy or custom")) return 49;
             if (!type_line(input, L"/prompt") || !expect(L"saved console fixture")) return 50;
@@ -141,7 +201,42 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
         }
         return 55;
     }
-    if (!type_line(input,L"/theme") || !type_line(input,L"vio") || !expect(L"Theme: violet")) return 42;
+    // Up/Down keep the preferred column across short rows. The continuation
+    // is indented under the draft, with no vertical or horizontal borders.
+    if (!type_keys(input,L"abcd\nx\n1234") || !press(input,VK_UP) || !press(input,VK_UP) ||
+        !type_keys(input,L"!") || !expect(L"› abcd!")) return 62;
+    cursor = committed;
+    if (!press(input,VK_DOWN) || !press(input,VK_DOWN) || !type_keys(input,L"?") ||
+        !expect(L"  x  ") || !expect(L"  1234?") || !press(input,VK_ESCAPE)) return 63;
+    cursor = committed;
+    // A soft-wrapped row has the same navigation as an explicit newline.
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE),&info)) return 66;
+    int available = info.srWindow.Right-info.srWindow.Left-3;
+    if (available < 8 || !type_keys(input,std::wstring(available+3,L'z')) || !press(input,VK_UP) ||
+        !type_keys(input,L"!") || !expect(L"› zzz!zzz") || !press(input,VK_ESCAPE)) return 67;
+    cursor = committed;
+    // Description matches fill the draft, never execute a command. Esc undoes
+    // completion and returns to the exact search (including capitalization).
+    if (!type_keys(input,L"/Reasoning") || !expect(L"→ /thinking")) return 68;
+    cursor = committed;
+    if (!type_keys(input,L"\r") || !expect(L"› /thinking")) return 69;
+    cursor = committed;
+    if (!press(input,VK_ESCAPE) || !expect(L"› /Reasoning") || !press(input,VK_ESCAPE) ||
+        !press(input,VK_ESCAPE)) return 70;
+    cursor = committed;
+    if (!type_keys(input,L"/checkpoint") || !expect(L"1/2") || !press(input,VK_DOWN) ||
+        !type_keys(input,L"\t") || !expect(L"› /snapshots")) return 71;
+    cursor = committed;
+    if (!type_keys(input,L"\t") || !expect(L"› /snapshot ") || !press(input,VK_ESCAPE) ||
+        !press(input,VK_ESCAPE) || !press(input,VK_ESCAPE)) return 72;
+    cursor = committed;
+    if (!type_keys(input,L"/the") || !expect(L"Terminal colors")) return 57;
+    if (!resize_menu()) return 59;
+    cursor = committed;
+    if (!type_line(input,L"\t") || !type_line(input,L"vio") || !expect(L"Theme: violet")) return 42;
+    if (!type_line(input,L"/theme titanium") || !expect(L"Theme: titanium")) return 60;
+    if (!type_line(input,L"/theme default") || !expect(L"Theme: titanium")) return 61;
     if (!type_line(input,L"/memory save architecture decision") || !expect(L"Memory updated:")) return 43;
     if (!type_line(input,L"/memory search architecture") || !expect(L"architecture decision")) return 44;
     // Checkpoint and recovery are local commands: no login, trust or model needed.
@@ -164,7 +259,9 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     // Both cancellation keys must restore echo without retaining partial input.
     for (wchar_t cancel : {L'\x1b', L'\x03'}) {
         if (!type_line(input, L"/login openai") || !expect(L"OpenAI API key", true)) return 15;
-        if (!type_keys(input, std::wstring(sample) + cancel) || !expect(L"> ") || fs::exists(file)) return 16;
+        committed = cursor;
+        if (!type_keys(input, std::wstring(sample) + cancel) || !expect(L"› What would you like to work on?") || fs::exists(file)) return 16;
+        cursor = committed;
     }
     if (!type_line(input, L"/login") || !expect(L"Choose 1, 2 or 3")) return 17;
     if (!type_line(input, L"2") || !expect(L"OpenAI API key", true)) return 7;

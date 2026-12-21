@@ -111,9 +111,15 @@ void write(std::string text, bool diagnostic = false, Ink ink = Ink::normal) {
         CONSOLE_SCREEN_BUFFER_INFO screen{};
         bool restore = false;
         if (ink != Ink::normal && colors() && GetConsoleScreenBufferInfo(handle, &screen)) {
-            WORD fg = foreground(ink);
-            if (fg != ((screen.wAttributes >> 4) & 15))
-                restore = SetConsoleTextAttribute(handle, static_cast<WORD>((screen.wAttributes & 0xfff0) | fg)) != 0;
+            DWORD mode = 0;
+            if (theme == "titanium" && GetConsoleMode(handle,&mode) && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
+                wide.insert(0,titanium_ink(ink));
+                wide += L"\033[39m";
+            } else {
+                WORD fg = foreground(ink);
+                if (fg != ((screen.wAttributes >> 4) & 15))
+                    restore = SetConsoleTextAttribute(handle, static_cast<WORD>((screen.wAttributes & 0xfff0) | fg)) != 0;
+            }
         }
         DWORD written{};
         WriteConsoleW(handle, wide.data(), static_cast<DWORD>(wide.size()), &written, nullptr);
@@ -210,8 +216,14 @@ std::string with_project_context(const fs::path& cwd, std::string task, bool tru
     return context + "\n" + task;
 }
 
-std::string login_status(const fs::path& home) {
+std::string login_status(const fs::path& home, bool brief = false) {
     auto info = login_info(home);
+    // Keep account identifiers out of the welcome screen. /status retains details.
+    if (brief) {
+        if (info.mode == "chatgpt") return info.enabled ? "ChatGPT plan  ·  /status" : "Plan disabled  ·  /login";
+        if ((info.mode == "key" && has_secret(home)) || !env("OPENAI_API_KEY").empty()) return "API key  ·  /status";
+        return "Not signed in  ·  /login";
+    }
     if (info.mode == "chatgpt") {
         std::string account = info.email.empty() ? "ChatGPT" : "ChatGPT (" + info.email + ")";
         auto usage = info.enabled ? "Using ChatGPT plan" : "Plan usage disabled. Use /login to reconnect";
@@ -299,7 +311,7 @@ constexpr auto commands = R"(  /model [ID]           Choose a model; /model defa
   /branch                Fork this conversation; files are shared
   /performance           Session action totals and slowest steps
   /browse [sessions|diff|tools]  Filter, scroll and select; default conversation
-  /theme default|violet|contrast  Project terminal palette
+  /theme titanium|violet|contrast  Project terminal palette
   /memory                Project notes, search and opt-in recall
   /history search WORDS  Search project conversations locally
   /history [N]          List exchanges or read exchange N
@@ -313,7 +325,9 @@ constexpr auto commands = R"(  /model [ID]           Choose a model; /model defa
   /timeline live|brief|off  Show every step, key actions, or no live timings
   /tools [on|off|last]  Expand or collapse tool results; replay the latest
   /login  /logout  /trust  /status  /help  /quit
-  Shift+Enter or Ctrl+J: newline   Up/Down: history   Tab: complete
+  /: search commands by name or purpose   Esc: undo a completion
+  Shift+Enter or Ctrl+J: newline   Tab: complete   Esc: close menu or clear draft
+  Up/Down: move between lines; browse history at the first or last line
 )";
 
 std::string pick(const std::vector<std::string>& choices, std::string_view title) {
@@ -478,9 +492,17 @@ int run(Args& a, std::string& id) {
     const bool live = !a.json && is_console(STD_OUTPUT_HANDLE);
     const bool ui = live && a.interactive && is_console(STD_ERROR_HANDLE) && env("TERM") != "dumb";
     Editor editor;
+    ConsoleStyle style(ui && colors());
     Footer footer(ui, ui && colors());
+    PromptStatus prompt;
+    prompt.project = utf8(cwd.filename());
+    if (prompt.project.empty()) prompt.project = utf8(cwd);
+    prompt.outcome = "● Ready";
+    std::string operation;
     Json prefs = a.interactive ? project_preferences(a, cwd) : Json::object();
     theme = prefs.value("theme","default");
+    if (ui && theme == "default") theme = "titanium";
+    style.theme(theme);
     bool persistent = a.persistent || prefs.value("persistent", false);
     bool expanded = false;
     bool auto_resume = false;
@@ -516,7 +538,7 @@ int run(Args& a, std::string& id) {
             if (!head.starts_with(prefix)) return {};
             auto label = excerpt(head.substr(prefix.size()),28);
             widen(label);
-            return " | git " + label;
+            return label;
         } catch (const std::exception&) { return {}; }
     };
     auto choose = [&](const std::vector<std::string>& choices, const std::string& title) {
@@ -529,7 +551,7 @@ int run(Args& a, std::string& id) {
         auto display = store ? DisplaySettings{cfg.opts.model, cfg.opts.thinking, cfg.opts.chatgpt} : display_settings(a);
         auto model = !store && (a.cont || !a.resume.empty()) ? a.flags.value("model", "session model") : display.model;
         auto effort = display.thinking;
-        auto label = model + " / " + effort + (persistent ? " | persist" : "") + (recall == "off" ? "" : " | memory " + recall) + branch;
+        auto label = model + " / " + effort + (persistent ? " | persist" : "") + (recall == "off" ? "" : " | memory " + recall) + (branch.empty() ? "" : " | git " + branch);
         if (!store) return label + (a.cont || !a.resume.empty() ? " | resume" : " | new") + " | /help";
         auto& m = store->meta();
         label += std::format(" | {} tok | ctx {}", m.value("input_tokens", 0LL) + m.value("output_tokens", 0LL),
@@ -538,6 +560,32 @@ int run(Args& a, std::string& id) {
         else if (m.value("cost_known", false)) label += std::format(" | ~${:.4f}", m.value("cost_usd", 0.0));
         else label += " | $ ?";
         return label;
+    };
+    auto read_prompt = [&] {
+        branch = branch_label();
+        auto display = store ? DisplaySettings{cfg.opts.model, cfg.opts.thinking, cfg.opts.chatgpt} : display_settings(a);
+        bool resuming = !store && (a.cont || !a.resume.empty());
+        prompt.model = resuming ? a.flags.value("model", "session model") : display.model;
+        prompt.effort = display.thinking;
+        prompt.branch = branch;
+        prompt.mode = resuming ? "resume" : "";
+        if (persistent) prompt.mode += " persist";
+        if (recall != "off") prompt.mode += " memory " + recall;
+        prompt.context = 0;
+        prompt.trim = prefs.value("auto_trim_tokens", 0LL);
+        prompt.usage.clear();
+        prompt.followup = store || resuming;
+        if (store) {
+            auto& m = store->meta();
+            prompt.context = m.value("last_context_tokens",0LL);
+            prompt.usage = std::format("{} tok",m.value("input_tokens",0LL)+m.value("output_tokens",0LL));
+            if (cfg.opts.chatgpt) prompt.usage += " · plan";
+            else if (m.value("cost_known",false)) prompt.usage += std::format(" · ${:.4f}",m.value("cost_usd",0.0));
+        }
+        auto task = editor.read(interrupts.token(),style,prompt);
+        prompt.outcome = "● Ready";
+        prompt.failed = false;
+        return task;
     };
     auto tools = [&] {
         if (last_tool.empty()) { write("No tool result yet.\n", true, Ink::muted); return; }
@@ -562,7 +610,7 @@ int run(Args& a, std::string& id) {
             write("Result: " + excerpt(rows.back().at("reply").get<std::string>(), 260) + "\n", true, Ink::muted);
         }
     };
-    std::string timing_mode = prefs.value("timing_mode", "brief");
+    std::string timing_mode = prefs.value("timing_mode", ui ? "off" : "brief");
     bool streaming = false, log_warning = false;
     std::string deferred;
     auto flush_timings = [&] {
@@ -601,12 +649,12 @@ int run(Args& a, std::string& id) {
         if (ui) footer.hide();
         if (a.json) write(encoded(event));
         else if (kind == "text" && live) { streaming = true; reply.delta(event.at("text").get_ref<const std::string&>()); }
-        else if (kind == "workspace") {
+        else if (kind == "workspace" && !ui) {
             write(std::format("Workspace: {} files changed · {} excluded · before {}  /diff  /undo\n",
                  event.at("files").get<size_t>(), event.at("excluded").get<size_t>(),
                  event.at("snapshot").get<std::string>().substr(0,12)), true, Ink::accent);
         }
-        else if (kind == "session") write("Session " + id + "\n", true, Ink::muted);
+        else if (kind == "session" && !ui) write("Session " + id + "\n", true, Ink::muted);
         else if (kind == "tool_start") {
             auto desc = event.value("description", "");
             auto command = event.at("command").get<std::string>();
@@ -615,10 +663,15 @@ int run(Args& a, std::string& id) {
                 while (end && (command[end] & 0xc0) == 0x80) --end;
                 command = command.substr(0, end) + "…";
             }
-            write((desc.empty() ? "$ " + command : desc) + "\n", true, Ink::heading);
+            if (ui) operation = excerpt(desc.empty() ? command : desc,240);
+            else write((desc.empty() ? "$ " + command : desc) + "\n", true, Ink::heading);
         } else if (kind == "tool_end" && a.interactive) {
             last_tool = event.at("result").get<std::string>();
-            if (expanded) tools();
+            if (ui) {
+                style.operation(operation,last_tool);
+                operation.clear();
+                if (expanded) tools();
+            } else if (expanded) tools();
             else {
                 auto pos = last_tool.rfind("[exit ");
                 if (pos != last_tool.npos && last_tool.size()-pos > 80) pos = last_tool.npos;
@@ -629,15 +682,20 @@ int run(Args& a, std::string& id) {
         else if (event.contains("message") && !(ui && kind == "meter")) write(event.at("message").get<std::string>() + "\n", true,
             kind == "meter" ? Ink::muted : Ink::warning);
         if (ui && store && kind != "session" && kind != "context_edit") {
-            if (kind == "text") footer.show("Writing | " + status());
-            else footer.show((kind == "tool_start" ? "Running | " : kind == "retry" ? "Retry wait | " : "Thinking | ") + status(), true);
+            if (kind == "tool_start") footer.show("Running · " + operation, true);
+            else if (kind == "text") footer.show("Writing | " + status());
+            else footer.show((kind == "retry" ? "Retry wait | " : "Thinking | ") + status(), true);
         }
     };
     if (a.interactive) {
-        write("\n  fhwin  " FHWIN_VERSION "   /   " + utf8(cwd) + "\n", true, Ink::heading);
-        write("  /model   /thinking   /persist   /context   /timeline   /help   /quit\n", true, Ink::muted);
-        write("  " + status() + "\n\n", true);
-        write(login_status(a.home), true);
+        if (ui) {
+            style.header(prompt.project, FHWIN_VERSION, login_status(a.home,true));
+        } else {
+            write("\n  fhwin  " FHWIN_VERSION "   /   " + utf8(cwd) + "\n", true, Ink::heading);
+            write("  /model   /thinking   /persist   /context   /timeline   /help   /quit\n", true, Ink::muted);
+            write("  " + status() + "\n\n", true);
+            write(login_status(a.home), true, Ink::muted);
+        }
         if (a.cont || !a.resume.empty()) {
             try {
                 auto selected = select_session(a, cwd);
@@ -650,9 +708,8 @@ int run(Args& a, std::string& id) {
     }
     for (;;) {
         if (a.interactive) {
-            if (ui) branch = branch_label();
-            write("> ", true, Ink::accent);
-            a.task = ui ? editor.read(interrupts.token(), footer, status()) : line();
+            if (!ui) write("> ", true, Ink::accent);
+            a.task = ui ? read_prompt() : line();
             if (auto pos = a.task.find_first_not_of(" \t"); pos != std::string::npos && a.task[pos] == '/')
                 a.task = a.task.substr(pos, a.task.find_last_not_of(" \t") + 1 - pos);
             if (a.task.empty() || a.task == "/quit") return 0;
@@ -708,10 +765,12 @@ int run(Args& a, std::string& id) {
                     continue;
                 }
                 if (cmd == "/theme") {
-                    if (arg.empty()) arg = choose({"default","violet","contrast"},"Theme");
+                    if (arg.empty()) arg = choose({"titanium","violet","contrast"},"Theme");
                     if (arg.empty()) continue;
-                    if (arg != "default" && arg != "violet" && arg != "contrast") throw std::invalid_argument("Invalid theme.");
+                    if (arg == "default") arg = "titanium";
+                    if (arg != "titanium" && arg != "violet" && arg != "contrast") throw std::invalid_argument("Invalid theme.");
                     prefs["theme"] = theme = arg;
+                    style.theme(theme);
                     save_preferences(a,cwd,prefs);
                     write("Theme: " + theme + "\n",true,Ink::heading);
                     continue;
@@ -778,7 +837,11 @@ int run(Args& a, std::string& id) {
                     auto current = store ? id : a.cont || !a.resume.empty() ? select_session(a,cwd).id : std::string{};
                     bool git = a.git_snapshots || (cmd == "/snapshot" && arg == "git");
                     Workspace workspace(a.home,cwd,current,git ? configured_bash(a) : fs::path{});
-                    workspace_command(workspace,cmd,arg,[](std::string_view text, Ink ink) { write(std::string(text),true,ink); },line);
+                    workspace_command(workspace,cmd,arg,[&](std::string_view text, Ink ink) {
+                        if (style.styled() && ((ink == Ink::accent && text.starts_with('+')) ||
+                                               (ink == Ink::error && text.starts_with('-')))) style.diff_line(text);
+                        else write(std::string(text),true,ink);
+                    },line);
                     continue;
                 }
                 if (cmd == "/performance" || cmd == "/branch") {
@@ -1058,6 +1121,8 @@ int run(Args& a, std::string& id) {
                     return std::string{};
                 }
             };
+            operation.clear();
+            auto started = std::chrono::steady_clock::now();
             auto result = submit(cfg.opts, a.task, *store, *provider, *shell, interrupts.token(), emit,
                 [&](std::string_view text) { footer.hide(); if (live) reply.finish(text); flush_timings(); }, workspace.get(),retrieve);
             footer.hide();
@@ -1068,6 +1133,21 @@ int run(Args& a, std::string& id) {
             if (live && result.exit_code()) reply.finish();
             flush_timings();
             if (!live || result.exit_code()) report(result, a.json, id);
+            if (ui) {
+                auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now()-started);
+                prompt.failed = result.exit_code() != 0;
+                prompt.outcome = std::format("{} in {:.1f}s",prompt.failed ? "× Stopped" : "✓ Done",elapsed.count());
+                if (workspace && workspace->evidence().contains("after")) {
+                    auto count = workspace->evidence().at("changed_files").get<size_t>();
+                    if (count) {
+                        try { style.changes(*workspace); }
+                        catch (const std::exception&) {
+                            write(std::format("{} files changed · /diff to inspect\n",count),true,Ink::warning);
+                        }
+                    }
+                    if (workspace->skipped()) write(std::format("  {} excluded from snapshot · /snapshots\n",workspace->skipped()),true,Ink::muted);
+                }
+            }
             if (improving && !result.exit_code()) {
                 a.task = "/update evaluate";
                 write("Run the modified local build scripts, tests and benchmark comparison? Type yes: ",true,Ink::warning);

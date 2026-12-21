@@ -357,6 +357,7 @@ try {
   }
 
   if (process.argv[4]) {
+    answer(call("preview_fail", "exit 1"), call("preview_edit", "echo test >preview.txt"));
     answer(reply("**STREAM_SUCCESS** " + "old detail ".repeat(90)));
     answer(reply("RESUME_SUCCESS"));
     answer(reply("THIRD_SUCCESS"));
@@ -367,7 +368,7 @@ try {
     });
     const [exit] = await once(driver, "close");
     assert.equal(exit, 0, "Interactive preference test failed");
-    const first = requests.at(-5), resumed = requests.at(-4);
+    const first = requests.at(-6), resumed = requests.at(-4);
     assert.deepEqual(first.tools[0].parameters.required,["command","description"]);
     assert.equal(resumed.instructions,"saved console fixture");
     assert.equal(requests.at(-3).instructions,first.instructions);

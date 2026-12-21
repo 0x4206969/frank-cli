@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeHand — Terminal designs</title>
+<style>
+:root {color-scheme:dark; --mono:'Cascadia Mono',Consolas,monospace; --muted:#a3a6b0; --line:#303137; --paper:#17181b}
+* {box-sizing:border-box}
+body {margin:0 auto; max-width:1920px; padding:0 clamp(16px,3vw,60px) 36px; background:var(--paper); color:#f3f3f5; font:15px/1.5 'Segoe UI',system-ui,sans-serif}
+header,.brand,.controls,nav,.top,.row,.foot,footer,.title {display:flex; align-items:center; gap:12px}
+header,.controls,footer,.row,.top,.foot {justify-content:space-between}
+header {border-bottom:1px solid var(--line); height:72px}
+.brand {font-size:18px; letter-spacing:-.6px; font-weight:650}
+.brand svg {color:#b4edb9}
+header span,footer,.origin {font:12px/1.6 var(--mono); color:var(--muted)}
+a {color:inherit; text-decoration:none}
+a:hover {color:white;text-decoration:underline}
+.controls {margin:30px 0 24px; flex-wrap:wrap}
+h1 {font-size:clamp(28px,2.4vw,36px); letter-spacing:-1.3px; margin:0; font-weight:600; line-height:1.2}
+nav {gap:3px; background:#101113; padding:4px; border:1px solid var(--line); border-radius:10px; flex-wrap:wrap}
+button {cursor:pointer; color:#b5b7bf; font:500 14px/1.3 'Segoe UI',system-ui,sans-serif; padding:8px 14px; border:0; border-radius:6px; background:none}
+button:hover {color:white; background:#232429}
+button[aria-pressed=true] {color:#fff; background:#35363d; box-shadow:inset 0 0 0 1px #ffffff10}
+:focus-visible {outline:2px solid #aebeff; outline-offset:3px}
+main {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:clamp(12px,1.5vw,32px)}
+main.focus {grid-template-columns:1fr; max-width:1180px; margin:auto}
+article {min-width:0; container-type:inline-size; --ink:#e0e4ea; --base:#0a0d10; --dim:#969fae; --rule:#333940}
+.trace {--accent:#8ce4c2; --wash:#152923; --ask:#212634; --base:#0a0f10; --rule:#3b6259}
+.signal {--accent:#c6a4ff; --wash:#2a203c; --ask:#211e27; --base:#0e0c13; --rule:#715693}
+.review {--accent:#8dbbff; --wash:#19273b; --ask:#1e2128; --base:#0c0d10; --rule:#343944}
+.top {margin-bottom:13px}
+.title {gap:10px}
+.index {color:var(--accent); font:14px var(--mono)}
+h2 {font-size:20px; letter-spacing:-.55px; margin:0; font-weight:600}
+.top button {padding:5px 8px; font-size:13px; display:flex; align-items:center; gap:6px}
+.top svg {width:14px;height:14px}
+.term {color:var(--ink); background:var(--base); border:1px solid #37393f; border-radius:10px; box-shadow:0 6px 15px #0002; font:clamp(12px,2.95cqw,16px)/1.52 var(--mono); min-height:27lh; display:flex; flex-direction:column; padding:1lh 1.45ch .7lh; overflow-wrap:anywhere; font-variant-ligatures:none}
+.focus .term {min-height:25lh}
+.term * {font-family:inherit}
+.term b {font-weight:600;color:#f6f7fa}
+.dim {color:var(--dim)}
+.accent {color:var(--accent)}
+.ok {color:#88dbab}
+.bad {color:#ff938e}
+.gold {color:#edc482}
+.row,.foot {flex-wrap:wrap; gap:0 1ch}
+.row>* {min-width:0}
+.project {margin-bottom:1lh; color:var(--dim)}
+.project strong {color:var(--accent)}
+.ask,.bar,.edit,.block,.menu,.failed {padding:.52lh 1.2ch}
+.ask {text-wrap:balance; background:var(--ask); color:#f1f3fc; margin-bottom:1lh}
+.review .ask {width:fit-content; max-width:90%; margin-left:auto}
+.trace .bar {background:var(--wash); margin:.32lh 0; padding-block:.3lh}
+.trace .bar:first-child {margin-top:0}
+.trace .bar:last-child {margin-bottom:0}
+.signal .bar {padding:0 0 0 1ch; border-left:1px solid var(--rule)}
+.failed {background:#321b20; color:#ffb3af; margin-top:.4lh}
+.response {margin:1lh 0}
+.response p {margin:0 0 .55lh}
+.block {border-block:1px solid var(--rule)}
+.block .row:not(:first-child) {margin-top:.25lh}
+.push {flex:auto; min-height:1lh}
+.state {color:var(--dim); margin-bottom:.45lh}
+.edit {padding:.45lh .8ch; color:#f8f8fc}
+.signal .edit {padding:.35lh .6ch}
+.review .edit {padding:.8lh 1.3ch}
+.caret {display:inline-block; vertical-align:-.22em; height:1.2em; width:.9ch; background:var(--accent)}
+.foot {color:var(--dim); margin-top:.55lh; font-size:.94em}
+.foot + .foot {margin-top:0}
+.menu {padding:0; margin-bottom:.45lh}
+.menu .row {padding:.2lh 1ch}
+.selected {background:var(--wash); color:var(--accent)}
+.diff {margin-top:.45lh}
+.diff div {padding:.2lh 1ch; white-space:pre-wrap}
+.del {color:#ffaea8; background:#301b21}
+.add {color:#9fe0b0; background:#14291f}
+.origin {color:var(--accent); margin:17px 0 4px; text-transform:uppercase; font-size:11px; letter-spacing:1.25px}
+.caption {margin:0; max-width:65ch; color:#bcbfc7; font-size:14px}
+footer {margin-top:32px; border-top:1px solid var(--line); padding-top:16px; flex-wrap:wrap}
+@container (min-width:760px) {
+  .review .overview {display:grid; grid-template-columns:1fr minmax(36ch,40%); gap:3ch; align-items:start}
+  .review .block {border:1px solid var(--rule)}
+  .overview .response {max-width:76ch}
+  .trace .bar {padding-block:.45lh}
+  .term {padding-inline:2.5ch}
+}
+@media (max-width:1090px) {
+  main {grid-template-columns:1fr; gap:36px}
+  .top button {display:none}
+  .term {min-height:23lh}
+  .controls {margin:24px 0}
+  header {height:60px}
+}
+@media (max-width:560px) {
+  nav {width:100%; justify-content:space-between; gap:0}
+  nav button {padding:8px 4px; font-size:12px; flex:auto}
+  header span {font-size:11px}
+  .brand {font-size:16px; gap:8px}
+  .term {padding-inline:1ch}
+}
+</style>
+<header>
+  <div class="brand"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 3h18l-3 5H2zm0 7h13l-3 5H2zm0 7h6l-3 5H2z"/></svg>FreeHand</div>
+  <span>Windows / TUI studies</span>
+</header>
+<div class="controls">
+  <h1>Terminal designs</h1>
+  <nav aria-label="Sample session state">
+    <button data-scene="reply">Reply</button>
+    <button data-scene="running">Running</button>
+    <button data-scene="failed">Test failed</button>
+    <button data-scene="menu">/ Commands</button>
+    <button data-scene="diff">Diff</button>
+  </nav>
+</div>
+<main aria-live="polite"></main>
+<footer><span>Visual mockups · Sample data only</span><a href="tui-comparison.md">Reference notes ↗</a></footer>
+<script>
+const concepts = [
+  {id:'trace',name:'Trace',origin:'Pi',caption:'Follow each command in its own tinted row. Easy to scan after a short task, but long runs take more scrolling.'},
+  {id:'signal',name:'Signal',origin:'Oh My Pi',caption:'One line per command, a thin prompt and a compact footer. A failed check gets extra space for the error.'},
+  {id:'review',name:'Review',origin:'T3 Code',caption:'Fold successful work into one line and show the files that changed. In a wide terminal the files sit beside the reply.'}
+];
+const main = document.querySelector('main');
+let scene = 'reply', focusId = '';
+const dim = text => `<span class="dim">${text}</span>`;
+const accent = text => `<span class="accent">${text}</span>`;
+const row = (a,b='',cls='') => `<div class="row ${cls}"><span>${a}</span><span>${b}</span></div>`;
+const counts = (a,d) => `<span class="ok">+${a}</span> <span class="bad">−${d}</span>`;
+const path = 'src/cli/main.cpp';
+function activity(id) {
+  const running = scene==='running', failed = scene==='failed';
+  const failure = `<div class="failed"><b>FAIL</b> footer_without_repo<br>Expected no branch, got “main”.<br>${dim('exit 1 · /tools last')}</div>`;
+  if(id==='review') return row(`${failed?'<span class="bad">×</span>':accent(running?'◌':'›')} ${running?'Running tests…':failed?'1 of 3 commands failed':'3 commands'}`,dim(running?'6s':'12s')) + (failed?failure:'');
+  const actions = [ ['Read',path,'0.1s'], ['Edit','main.cpp + 1 test','0.3s'], ['Test','ctest -R footer',running?'6s':'8.2s'] ];
+  return actions.map(([verb,detail,time],i)=> {
+    const mark = i===2 && failed ? '<span class="bad">×</span>' : i===2 && running ? '<span class="gold">◌</span>' : '<span class="ok">✓</span>';
+    const text = id==='trace' ? `${mark} <b>${verb}</b> ${accent(detail)}` : `${mark} ${dim(verb)} ${detail}`;
+    return row(text,dim(time),'bar');
+  }).join('') + (failed?failure:'');
+}
+function changes(id) {
+  if(id==='review') return `<div class="block">${row('<b>2 changed files</b>',counts(9,1))}${row(accent(path),counts(3,1))}${row(accent('tests/footer_test.cpp'),counts(6,0))}${row(dim('Request 17'),accent('/browse diff'))}</div>`;
+  if(id==='signal') return row(`${accent('2 files')} ${counts(9,1)}`,dim('/diff  ·  /undo'));
+  return row(`${accent('2 files changed')} ${counts(9,1)}`,dim('/diff')) + dim('Before 8af213b9 · /undo');
+}
+function content(id) {
+  if(scene==='diff') return `${row(accent('Request 17'),dim('before → after'),'project')}
+    ${id==='review'?changes(id):row('<b>2 changed files</b>',counts(9,1),'block')}
+    <div class="response">${row('<b>'+path+'</b>',dim('1 / 2'))}</div>
+    <div class="diff"><div class="dim">@@ -524,1 +524,3 @@</div><div class="del">- return model + effort;</div><div class="add">+ auto label = model + effort;</div><div class="add">+ label += branch_label();</div><div class="add">+ return label;</div></div>`;
+  let response = `<p>The footer now shows the branch (${accent('main')}).</p><p>Outside a Git repo, the branch label disappears.</p><span class="ok">✓</span> 4 footer tests passed.`;
+  if(scene==='failed') response = 'The branch still shows outside a repo. The fallback needs a fix.';
+  if(scene==='running') response = '';
+  return `<div class="ask">${id==='review'?'':accent('› ')}Show the branch in the footer. Hide it outside Git repos.</div>
+    <div class="overview"><div>${activity(id)}${response?`<div class="response">${response}</div>`:''}</div>
+    ${scene==='running'?'':changes(id)}</div>`;
+}
+function composer(id) {
+  const running = scene==='running', menu = scene==='menu', diff = scene==='diff';
+  const prompt = menu?'/b':running?'':scene==='failed'?'Fix the fallback.':'Also handle detached HEAD.';
+  const commands = `<div class="menu">${row('› /browse', 'Conversation','selected')}${row('  /browse diff',dim('Changed files'))}${row('  /browse tools',dim('Last result'))}</div>`;
+  const status = running?row('<span class="gold">◌ Running tests</span>',dim('Ctrl+C stop')):
+    menu?dim('↑↓ select · Tab fill · Esc close'):diff?dim('← → file · Esc back'):
+    scene==='failed'?'<span class="bad">× Test failed</span>': id==='signal'?row(accent('Ready'),dim('/ commands')):'';
+  const project = `freehand-windows ${accent('· main')}`;
+  const model = `<b>gpt-5.4</b> · high`;
+  let footer = row(project,model,'foot')+row('12.4k tok · ctx 8.2k','plan','foot');
+  if(id==='signal') footer = row(model,`${accent('main')} · ctx 8.2k`,'foot');
+  if(id==='review') footer = row(model,'ctx 8.2k · plan','foot');
+  const draft = running?dim('Waiting for tests…'):`${id==='signal'?'':accent('› ')}${prompt}<span class="caret"></span>`;
+  return `<div class="push"></div>${menu?commands:''}${status?`<div class="state">${status}</div>`:''}<div class="edit">${draft}</div>${footer}`;
+}
+function render() {
+  for(const button of document.querySelectorAll('nav button')) button.setAttribute('aria-pressed',button.dataset.scene===scene);
+  main.classList.toggle('focus',!!focusId);
+  main.innerHTML = concepts.map(({id,name,origin,caption},i)=> {
+    if(focusId && id!==focusId) return '';
+    const heading = id==='trace'?row('<strong>FreeHand</strong>','Request 17','project'):
+      row(`<strong>${id==='signal'?'fh':'FreeHand'}</strong> / freehand-windows`,id==='signal'?'#17':accent('main'),'project');
+    return `<article class="${id}">
+      <div class="top"><div class="title"><span class="index">0${i+1}</span><h2>${name}</h2></div>
+      <button data-focus="${id}" aria-label="${focusId?'Compare all':'Expand '+name}">${focusId?'Compare all':'Expand'}
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="${focusId?'M1 6h5V1m9 9h-5v5':'M2 7V2h5m7 7v5H9'}"/></svg></button></div>
+      <div class="term">${heading}${content(id)}${composer(id)}</div>
+      <div class="origin">Inspired by ${origin}</div><p class="caption">${caption}</p></article>`;
+  }).join('');
+  alignFrames();
+}
+function alignFrames() {
+  const terms = [...main.querySelectorAll('.term')];
+  for(const t of terms) t.style.height = '';
+  if(focusId || narrow.matches) return;
+  const height = Math.ceil(Math.max(...terms.map(t=>t.getBoundingClientRect().height)));
+  for(const t of terms) t.style.height = height + 'px';
+}
+window.addEventListener('resize',alignFrames);
+document.querySelector('nav').onclick = e => {
+  const next = e.target.dataset.scene;
+  if(next) { scene=next; render(); }
+};
+function enlarge(id) {
+  focusId = focusId?'':id;
+  render();
+  main.querySelector(`[data-focus="${id}"]`).focus({preventScroll:true});
+}
+main.onclick = e => {const button=e.target.closest('button'); if(button) enlarge(button.dataset.focus)};
+document.addEventListener('keydown',e=>{if(e.key==='Escape' && focusId) enlarge(focusId)});
+const narrow = matchMedia('(max-width:1090px)');
+narrow.onchange=()=>{if(narrow.matches && focusId) enlarge(focusId)};
+render();
+</script>
+</html>
