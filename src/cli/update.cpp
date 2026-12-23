@@ -6,7 +6,7 @@ namespace fh::cli {
 fs::path running_exe() {
     std::wstring path(32768, L'\0');
     auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-    if (!length || length >= path.size()) throw std::runtime_error("Cannot locate fhwin.exe.");
+    if (!length || length >= path.size()) throw std::runtime_error("Cannot locate frank.exe.");
     path.resize(length);
     return local_path(fs::canonical(path));
 }
@@ -18,7 +18,7 @@ fs::path source_root() {
     auto root = out.parent_path();
     if (out.filename() != L"out" || !fs::is_regular_file(root / "update.ps1") ||
         !fs::is_regular_file(root / "src/cli/main.cpp"))
-        throw std::runtime_error("Use /update from an out build of the fhwin source checkout.");
+        throw std::runtime_error("Use /update from an out build of the Frank source checkout.");
     return root;
 }
 
@@ -29,7 +29,8 @@ fs::path active_build(const fs::path& root, bool& handshake) {
     handshake = id != "windows" && id != "recovery";
     if (handshake && (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != id.npos))
         throw std::runtime_error("Invalid build ID.");
-    auto exe = (handshake ? dir : root / "out") / id / "fhwin.exe";
+    auto exe = (handshake ? dir : root / "out") / id / "frank.exe";
+    if (!fs::exists(exe)) exe = exe.parent_path() / "fhwin.exe"; // Pre-rename rollback, still hash checked.
     if (fs::canonical(exe) != exe || digest(read_file(exe)) != state.at("sha256").get<std::string>())
         throw std::runtime_error("Local build verification failed.");
     return exe;

@@ -78,7 +78,7 @@ void restart_host(const Args& a, const fs::path& cwd, std::string target, const 
     } else {
         if (target.size() >= 2 && target.front() == '"' && target.back() == '"') target = target.substr(1, target.size()-2);
         exe = local_path(fs::canonical(widen(target)));
-        if (exe.filename() != L"fhwin.exe" || !fs::is_regular_file(exe)) throw std::invalid_argument("Specify a trusted fhwin.exe build.");
+        if ((exe.filename() != L"frank.exe" && exe.filename() != L"fhwin.exe") || !fs::is_regular_file(exe)) throw std::invalid_argument("Specify a trusted frank.exe build.");
     }
     std::wstring command = quote_argument(exe.native()) + L" --home " + quote_argument(a.home.native());
     if (!session.empty()) command += L" --resume " + quote_argument(widen(session));
@@ -112,7 +112,7 @@ void restart_host(const Args& a, const fs::path& cwd, std::string target, const 
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE,
                         nullptr, cwd.c_str(), &si, &process))
-        throw std::runtime_error("Cannot start fhwin (Windows error " + std::to_string(GetLastError()) + ").");
+        throw std::runtime_error("Cannot start frank (Windows error " + std::to_string(GetLastError()) + ").");
     CloseHandle(process.hThread);
     std::unique_ptr<void,decltype(&CloseHandle)> child(process.hProcess,CloseHandle);
     if (handshake) {

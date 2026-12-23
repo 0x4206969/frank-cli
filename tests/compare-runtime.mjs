@@ -1,4 +1,4 @@
-// Offline, opt-in paired timing. Use only locally trusted fhwin binaries.
+// Offline, opt-in paired timing. Use only locally trusted frank binaries.
 // This measures harness behavior with fixed model outputs, NOT model quality.
 import assert from 'node:assert/strict';
 import {execFile, execFileSync} from 'node:child_process';
@@ -27,7 +27,7 @@ if (replay) args.shift();
 const direct = replay && args[0] === '--direct-bash';
 if (direct) {
   args.shift();
-  assert.equal(args.length,1,'--tasks --direct-bash requires exactly one fhwin.exe');
+  assert.equal(args.length,1,'--tasks --direct-bash requires exactly one frank.exe');
   args.push(args[0]);
 }
 const upstream = !direct && args[0] === '--upstream';

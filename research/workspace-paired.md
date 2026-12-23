@@ -6,7 +6,7 @@ This compares `58bbcb1` (parent, filesystem snapshots) with `42a7954` (default: 
 
 ## Reproduce
 
-Use trusted Windows x64 Release test builds from the two revisions in separate directories. Required targets: `fhwin`, `fh_memory_probe`, `fh_memory_v2_probe`, and on the current revision `fh_workspace_probe`. Run from the checkout containing these research scripts, on an otherwise idle machine. Use a short local TEMP path if the native suite hits Windows path-length limits. The study writes JSONL to stdout and deletes the temporary repositories and homes. Use a fresh output filename.
+Use trusted Windows x64 Release test builds from the two revisions in separate directories. Required targets: `frank`, `fh_memory_probe`, `fh_memory_v2_probe`, and on the current revision `fh_workspace_probe`. Run from the checkout containing these research scripts, on an otherwise idle machine. Use a short local TEMP path if the native suite hits Windows path-length limits. The study writes JSONL to stdout and deletes the temporary repositories and homes. Use a fresh output filename.
 
 ```powershell
 $old = 'D:\baseline\out\windows'  # substitute your parent build directory
@@ -18,7 +18,7 @@ foreach ($build in @($old,$new)) {
     node tests/memory.mjs "$build/fh_memory_probe.exe"
     node tests/memory-v2.mjs "$build/fh_memory_v2_probe.exe"
 }
-node tests/workspace-v2.mjs "$new/fhwin.exe" "$new/fh_workspace_probe.exe"
+node tests/workspace-v2.mjs "$new/frank.exe" "$new/fh_workspace_probe.exe"
 ```
 
 Local run: Windows 10.0.26200, MSVC 19.44, Git for Windows 2.55.0, Node 24.19.0. Both builds used the same static dependencies. The parent was compiled from a Git archive. The first native attempt exceeded Windows path limits before producing a sample; the native block was run separately with short private paths (`--native-only`) and appended to the completed edit/search/recall rows. The runner now uses short paths for that block. This is a local comparison, not a general speed guarantee.

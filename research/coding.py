@@ -1,4 +1,4 @@
-"""Paired fhwin coding study. Plans are offline; only an explicit isolated driver executes trials."""
+"""Paired frank coding study. Plans are offline; only an explicit isolated driver executes trials."""
 import argparse
 from collections import Counter
 from hashlib import sha256
@@ -30,7 +30,7 @@ def plan(args):
     ids=json.loads(subprocess.check_output(['node',str(TASKS),'catalog'],encoding='utf8'))
     jobs=list(design(ids,args.rounds))
     if min(args.timeout,args.max_turns,args.trial_cents)<1: raise ValueError('limits must be positive')
-    return dict(suite='fhwin-coding-v2',suite_sha256=sha256(TASKS.read_bytes()).hexdigest(),
+    return dict(suite='frank-coding-v2',suite_sha256=sha256(TASKS.read_bytes()).hexdigest(),
                 model=args.model,reasoning='high',rounds=args.rounds,tasks=ids,max_turns=args.max_turns,
                 timeout_s=args.timeout,trial_cents=args.trial_cents,max_cents=len(jobs)*args.trial_cents,
                 trials=len(jobs),jobs=jobs)

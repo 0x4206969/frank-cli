@@ -4,14 +4,14 @@ From the source root, using trusted local builds, Node, Python 3 (py launcher), 
 
 ```powershell
 py -3 -I tests/compare-functions.py PATH_TO_FREEHAND_CHECKOUT out/windows/fh_runtime_probe.exe
-node tests/compare-runtime.mjs --upstream PATH_TO_FREEHAND_CHECKOUT PATH_TO_FHWIN_EXE
-node tests/compare-runtime.mjs --check-clocks --upstream PATH_TO_FREEHAND_CHECKOUT PATH_TO_FHWIN_EXE
-node tests/compare-runtime.mjs OLD_FHWIN_EXE NEW_FHWIN_EXE
+node tests/compare-runtime.mjs --upstream PATH_TO_FREEHAND_CHECKOUT PATH_TO_FRANK_EXE
+node tests/compare-runtime.mjs --check-clocks --upstream PATH_TO_FREEHAND_CHECKOUT PATH_TO_FRANK_EXE
+node tests/compare-runtime.mjs OLD_FRANK_EXE NEW_FRANK_EXE
 ```
 
 Use a clean Microsoft FreeHand checkout at `200c7d95865d81901c6dc2d9a33a64de433e7803`; the script checks Git HEAD and the tracked runtime/prompt working paths and records source hashes. The `Windows CLI` workflow checks out that exact revision and runs the clock and coding replays on Windows. Advance the pin only after reviewing upstream changes; update the workflow, test, `/runtime` identifier and fidelity notes together. It **executes** the supplied Python and binary as your Windows user. No sandbox. Save stdout JSON under `out/`.
 
-The first Node command launches Microsoft's standalone `src/freehand/runtime/agent.py` and fhwin `--paper` in fresh processes. One warm-up each, six measured pairs alternating launch order. Equal effort and turn limit. The `gpt-6-astra` label selects built-in rates, avoiding a Unix-only cache lookup; the HTTP server is loopback-only and no real inference takes place. Every trial checks the rendered prompt with each platform's path separators, task, Bash output, and exact file bytes. Like [Microsoft's benchmark example](https://github.com/microsoft/FreeHand/blob/200c7d95865d81901c6dc2d9a33a64de433e7803/docs/benchmarks.md), we copy `src`, the pinned prompt (LF bytes even on a CRLF checkout), task and config to a disposable session. Run Python directly on Windows instead of the Linux `run.sh`. Both arms request one JSON response without `prompt_cache_key`. The last command compares two fhwin releases across three profiles as described in `research/fidelity.md`.
+The first Node command launches Microsoft's standalone `src/freehand/runtime/agent.py` and frank `--paper` in fresh processes. One warm-up each, six measured pairs alternating launch order. Equal effort and turn limit. The `gpt-6-astra` label selects built-in rates, avoiding a Unix-only cache lookup; the HTTP server is loopback-only and no real inference takes place. Every trial checks the rendered prompt with each platform's path separators, task, Bash output, and exact file bytes. Like [Microsoft's benchmark example](https://github.com/microsoft/FreeHand/blob/200c7d95865d81901c6dc2d9a33a64de433e7803/docs/benchmarks.md), we copy `src`, the pinned prompt (LF bytes even on a CRLF checkout), task and config to a disposable session. Run Python directly on Windows instead of the Linux `run.sh`. Both arms request one JSON response without `prompt_cache_key`. The last command compares two frank releases across three profiles as described in `research/fidelity.md`.
 
 The second Node command is a **clock check**, not a performance sample. Run each arm once. Delay all three HTTP replies by 180 ms, return HTTP 503 with `Retry-After: 1` once, and include `sleep 0.20` in Bash. Verify three timed attempts, two successful calls, one second of requested throttling, tool duration and accounting identities. Expect differences from CPU scheduling, process startup, the two Bash launchers and rounding. Missing fields are null, not zero.
 
@@ -49,19 +49,19 @@ Use a trusted checkout containing the pinned commit above. This comparison is re
 py -3 -m venv out/ms-tests
 $python = '.\out\ms-tests\Scripts\python.exe'
 & $python -m pip install 'pytest>=8,<10' 'prompt_toolkit>=3.0.43' 'rich>=13.7'
-$fh = ./update.ps1 Resolve
-& $python -I -X utf8 tests/compare-upstream.py --check-speed PATH_TO_FREEHAND_CHECKOUT $fh out/ms-cases/comparison.json
+$frank = ./update.ps1 Resolve
+& $python -I -X utf8 tests/compare-upstream.py --check-speed PATH_TO_FREEHAND_CHECKOUT $frank out/ms-cases/comparison.json
 if ($LASTEXITCODE) { throw 'Microsoft fixture gate failed' }
-node tests/compare-runtime.mjs --check-speed --tasks --upstream PATH_TO_FREEHAND_CHECKOUT $fh > out/ms-cases/tasks.json
+node tests/compare-runtime.mjs --check-speed --tasks --upstream PATH_TO_FREEHAND_CHECKOUT $frank > out/ms-cases/tasks.json
 if ($LASTEXITCODE) { throw 'Coding replay gate failed' }
 ```
 
 `compare-upstream.py` extracts Microsoft's test sources, license and runtime directly from Git into a temporary directory, avoiding checkout CRLF conversions. It runs 32 selected `--suite=core` cases from the [pinned CI suite](https://github.com/microsoft/FreeHand/tree/200c7d95865d81901c6dc2d9a33a64de433e7803/tests), not the entire upstream matrix. On Windows only, the three unpriced-model cases point the catalog lookup to pytest's empty home instead of calling POSIX `os.getuid()`. They are marked `empty_catalog_shim` in the report. No original assertion, price or expected token count is replaced.
 
-- **Eleven headless cases:** capture the original fake Responses payloads before streaming or sending JSON. Replay as non-streaming JSON in fresh `fhwin --paper` sessions through an anonymous loopback server. Compare requests, turns, model and Bash calls, terminal status, final text, token counters, cost and the hello-file result. Require identical retry context after empty replies, a description-free headless schema and stateless reasoning/tool output replay in the file case. This checks selected outputs, not every Python-internal assertion or streaming behavior.
+- **Eleven headless cases:** capture the original fake Responses payloads before streaming or sending JSON. Replay as non-streaming JSON in fresh `frank --paper` sessions through an anonymous loopback server. Compare requests, turns, model and Bash calls, terminal status, final text, token counters, cost and the hello-file result. Require identical retry context after empty replies, a description-free headless schema and stateless reasoning/tool output replay in the file case. This checks selected outputs, not every Python-internal assertion or streaming behavior.
 - **Seven Harbor and three runtime pricing cases:** replay each usage dictionary (including absent keys) in a single completed response using the model and rates resolved by the original fixture. This tests the native meter, not Harbor setup or parsing of its Python arguments. A missing counter or unknown cost is `null`, never silently converted to zero.
 - **Five HTTP failures:** observe the original `HTTPStatusError`, serve its body, status and retry advice locally and compare terminal failure and request/backoff counts. No exact random delay comparison. The four terminal errors must not retry; plain HTTP 503 must exhaust four retries.
-- **Six compaction cases:** pass the exact `prepare` inputs to `fh_runtime_probe.exe` beside `fhwin.exe`. Check cut index, retained items, estimates and prompts for split tasks and parallel tool pairs in Responses, Chat and Anthropic. Use a test-enabled build; the probe is not part of the end-user ZIP.
+- **Six compaction cases:** pass the exact `prepare` inputs to `fh_runtime_probe.exe` beside `frank.exe`. Check cut index, retained items, estimates and prompts for split tasks and parallel tool pairs in Responses, Chat and Anthropic. Use a test-enabled build; the probe is not part of the end-user ZIP.
 
 The report includes the pinned revision, native binary hashes and per-field differences. Exit 0 means every compared field matches; a **completed report with exit 1** means differences were found. If reference tests fail, there is no valid new report. No live model or Harbor install is needed. This runs actual Bash with host access in disposable workspaces, not a sandbox. Don't use pytest duration to compare performance: the two test paths have different startup, staging and transport behavior. Neither this test nor the scripted coding tasks below measures the white paper's task scores.
 
@@ -76,11 +76,11 @@ Both clocks measure process launch to exit, excluding fixture staging, grading a
 Node 22+ on PATH. From this checkout:
 
 ```powershell
-$fh = ./update.ps1 Resolve
+$frank = ./update.ps1 Resolve
 node tests/task-checks.mjs
-node tests/compare-runtime.mjs --tasks $fh
-node tests/compare-runtime.mjs --tasks --upstream PATH_TO_FREEHAND_CHECKOUT $fh > out/coding-replay.json
-node tests/compare-runtime.mjs --tasks OLD_FHWIN_EXE $fh
+node tests/compare-runtime.mjs --tasks $frank
+node tests/compare-runtime.mjs --tasks --upstream PATH_TO_FREEHAND_CHECKOUT $frank > out/coding-replay.json
+node tests/compare-runtime.mjs --tasks OLD_FRANK_EXE $frank
 ```
 
 The first two Node commands also run under CTest with the built executable. The single-client check runs each task once. Paired mode runs one warm-up per client and task, then four measured pairs per task, alternating which client goes first. These runs **replay known actions**, not model decisions. The supplied binaries execute Bash in fresh temporary directories with disposable homes. The local HTTP fixture does not need or forward API credentials. Only the paired upstream mode forces Git Bash under Program Files. Both arms use the paper/headless profile, equal effort and the same number of turns for a given task.
@@ -120,10 +120,10 @@ The parent folder must exist. `stage` refuses to overlay a directory. `grade` ta
 Use **one** trusted build with standard x64 Git for Windows, no `etc/git-bash.config`, and a normal Windows user profile. These commands do not change the selected client:
 
 ```powershell
-$fh = 'PATH_TO_TEST_BUILD\fhwin.exe'
-& $fh benchmark --json
-& $fh benchmark --direct-bash --json
-node tests/compare-runtime.mjs --tasks --direct-bash $fh > out/launch-pairs.json
+$frank = 'PATH_TO_TEST_BUILD\frank.exe'
+& $frank benchmark --json
+& $frank benchmark --direct-bash --json
+node tests/compare-runtime.mjs --tasks --direct-bash $frank > out/launch-pairs.json
 ```
 
 - **Startup:** `cases.bash_startup.samples_us` times nine full `IShell::run(":")` calls after one warm-up per benchmark invocation, not just `CreateProcessW`. This includes the script, job, log and result handling. For repeated runs alternate wrapper/direct and direct/wrapper across six pairs. Pool the 54 samples per mode for the median and check each pair of block medians. Keep the two modes' `--baseline` files separate.

@@ -1,10 +1,14 @@
-# fhwin
+<img src="assets/frank.svg" align="right" width="162" alt="Frank Reynolds wearing round glasses and a gold chain">
 
-[![Windows CLI](https://github.com/0x4206969/freehand-windows/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/0x4206969/freehand-windows/actions/workflows/windows.yml)
+# Frank
 
-A native C++20 port of [Microsoft FreeHand](https://github.com/microsoft/FreeHand) for Windows 11 x64. This is an independent preview, not an official Microsoft release.
+[![Frank CLI](https://github.com/0x4206969/frank-cli/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/0x4206969/frank-cli/actions/workflows/windows.yml)
 
-Work with a coding agent in your terminal or send a single task from PowerShell. The agent runs commands through Git Bash. You can edit the transcript, resume a session, and track token usage. The executable runs without Python, Node.js, or WSL.
+**A native Windows coding agent for PowerShell.** Frank runs commands through Git Bash, keeps an editable session history, and lets you pick up where you left off.
+
+Frank is an independent C++20 port built on **[Microsoft’s FreeHand research](https://arxiv.org/abs/2612.02442)** and [reference implementation](https://github.com/microsoft/FreeHand). It is not a Microsoft product. See [research credits](NOTICE.md) and the [MIT license](LICENSE).
+
+The executable runs without Python, Node.js, or WSL.
 
 While the agent works, **Enter** steers its next step and **Ctrl+Enter** queues a new task. See the guide for [interactive controls](docs/guide.md#interactive-controls), [context budgets](docs/guide.md#context-budgets), [editor integration (ACP)](docs/guide.md#editor-integration-acp) and [MCP tools](docs/guide.md#mcp-tools).
 
@@ -16,8 +20,8 @@ From the repository root in PowerShell:
 
 ```powershell
 .\build.ps1
-$fh = (Resolve-Path .\out\windows\fhwin.exe).Path
-& $fh doctor
+$frank = (Resolve-Path .\out\windows\frank.exe).Path
+& $frank doctor
 ```
 
 The build runs the offline tests. Use `-SkipTests` to build without Node.js or `-Package` to create a ZIP.
@@ -27,13 +31,13 @@ The build runs the offline tests. Use `-SkipTests` to build without Node.js or `
 > [!IMPORTANT]
 > Commands run as your Windows user, **without a sandbox**. They can change files and access the network. Your provider receives the conversation and tool output. Usage charges may apply.
 
-In the same PowerShell window, switch to a project you trust and run `& $fh`. Type `/login` to sign in with an eligible ChatGPT account or an OpenAI API key. Use `/trust` to approve the project, `/help` to list commands, and `/quit` to exit.
+In the same PowerShell window, switch to a project you trust and run `& $frank`. Type `/login` to sign in with an eligible ChatGPT account or an OpenAI API key. Use `/trust` to approve the project, `/help` to list commands, and `/quit` to exit.
 
 After approving the project, you can also run tasks from PowerShell:
 
 ```powershell
-& $fh -p 'Run the unit tests and summarize any failures.'
-& $fh -c -p 'Fix the first failure and rerun that test.'
+& $frank -p 'Run the unit tests and summarize any failures.'
+& $frank -c -p 'Fix the first failure and rerun that test.'
 ```
 
 ## Documentation
@@ -42,3 +46,9 @@ After approving the project, you can also run tasks from PowerShell:
 - [Compatibility with Microsoft FreeHand](research/fidelity.md) — shared behavior and known differences
 - [Benchmarks](tests/compare-runtime.md) — paired offline tests against the upstream runtime
 - [Research toolkit](research/README.md) — paper profile and evaluation methods
+
+## Name and attribution
+
+The project is **Frank**, the command is `frank`, and the repository is `frank-cli`. The mascot is an original illustration of Frank Reynolds from *It’s Always Sunny in Philadelphia*. This independent project is not affiliated with the show, its cast, or its rights holders.
+
+Upgrading from `fhwin`? Frank reuses the existing Windows data directory when no new one exists. No session or credential migration is required. See the [configuration guide](docs/guide.md#configuration).

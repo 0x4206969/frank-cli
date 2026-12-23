@@ -1,6 +1,6 @@
-# What to test in fhwin, and why
+# What to test in frank, and why
 
-This review informs the Windows comparison tools. It does **not** make a claim about fhwin's performance with a live model. Keep the upstream and paper references separate; see the [fidelity audit](fidelity.md).
+This review informs the Windows comparison tools. It does **not** make a claim about frank's performance with a live model. Keep the upstream and paper references separate; see the [fidelity audit](fidelity.md).
 
 ## FreeHand: check the revision first
 

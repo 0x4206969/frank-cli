@@ -1,4 +1,4 @@
-// Exercise the real interactive handlers without weakening fhwin's console
+// Exercise the real interactive handlers without weakening frank's console
 // requirement or automating a live console. Only used on disposable projects.
 #include "cli/workspace_view.hpp"
 #include "cli/history.hpp"

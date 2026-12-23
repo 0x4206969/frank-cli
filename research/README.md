@@ -8,7 +8,7 @@ The [memory-v1 offline evidence benchmark](memory-v1.md) exercises ten cases usi
 
 ## Which benchmarks are comparable?
 
-`fhwin benchmark` measures local regression cases, **not** the paper's official tasks. The interactive Studio UI is not a benchmark runner. For paper comparisons use a fresh headless `--paper` session inside each isolated environment, the official verifier and the same resource limits for every harness. See [Microsoft's evaluation guide](https://github.com/microsoft/FreeHand/blob/main/docs/benchmarks.md).
+`frank benchmark` measures local regression cases, **not** the paper's official tasks. The interactive Studio UI is not a benchmark runner. For paper comparisons use a fresh headless `--paper` session inside each isolated environment, the official verifier and the same resource limits for every harness. See [Microsoft's evaluation guide](https://github.com/microsoft/FreeHand/blob/main/docs/benchmarks.md).
 
 | Appendix C suite | ID | Tasks × rounds | Main trials across all harnesses | Appendix H common tasks |
 |---|---|---:|---:|---:|
@@ -18,7 +18,7 @@ The [memory-v1 offline evidence benchmark](memory-v1.md) exercises ten cases usi
 | OSWorld 2.1 | `osworld` | 108 × 3 | 3,240 | 9 |
 | AutomationBench | `automation` | 600 × 2 | 12,000 | 20 |
 
-Table 2 schedules **24,585 trials** (5,043 Freehand trials) across 11 settings, 53 harness cells and 175 rounds. Astra and Opus cover all five suites; Carbon covers only TB4. All use high reasoning effort. Figure 3's headline averages **ten** Astra/Opus settings equally, excluding Carbon. From v2's rounded rows the published Freehand averages are 63.22% score, $3.408 per task and 31.71 normalized minutes. **These are not measurements of fhwin.**
+Table 2 schedules **24,585 trials** (5,043 Freehand trials) across 11 settings, 53 harness cells and 175 rounds. Astra and Opus cover all five suites; Carbon covers only TB4. All use high reasoning effort. Figure 3's headline averages **ten** Astra/Opus settings equally, excluding Carbon. From v2's rounded rows the published Freehand averages are 63.22% score, $3.408 per task and 31.71 normalized minutes. **These are not measurements of frank.**
 
 Keep the 1,260 ablation, 1,890 lower-tier, and 440 common lockstep trials separate. `plan --supplement` additionally includes the 1,260 v2 Appendix I trials for Terminus-2 and DeepSeek Harness Minimal; reuse the paper's main Freehand and mini-swe-agent arms. These comparisons do not enter the main 42-test family. Table 4 lists two Pi releases for Science and ALE without specifying the exact assignment. Record the single release actually used, rather than treating the slash-separated list as a release.
 
@@ -26,8 +26,8 @@ Keep the 1,260 ablation, 1,890 lower-tier, and 440 common lockstep trials separa
 
 ```powershell
 .\build.ps1 -Preset paper
-$fh = (Resolve-Path .\out\paper\fhwin.exe).Path
-& $fh --paper --model gpt-6-astra --thinking high --json -p 'Explain the layout of this directory.'
+$frank = (Resolve-Path .\out\paper\frank.exe).Path
+& $frank --paper --model gpt-6-astra --thinking high --json -p 'Explain the layout of this directory.'
 ```
 
 Substitute an available model. Use **a trusted project only**: `--paper` is a runtime profile, not a sandbox. Git Bash can execute programs and access your files and network. Keep the same host trust, authentication and spending controls as normal runs. Never run untrusted benchmark tasks on the workstation. Use a fresh `-p` invocation per trial in an isolated task environment; ordinary persisted interactive sessions are not independent trials. Explicit `--thinking high` avoids overriding discrepancies with any saved preferences. Do not mix the new paper profile into existing wrapped transcripts. Resuming a paper session restores its format; the fixed control cannot be resumed.
@@ -67,7 +67,7 @@ Reference: [Microsoft's benchmark adapter](https://github.com/microsoft/FreeHand
 
 ## Evaluation workflow (optional, outside the agent)
 
-Python 3.10+ standard library suffices for planning, exporting, dispatch and checking published tables. Only statistical inference and its tests require `pip install -r research/requirements.txt` in a separate environment. This is **not** a new dependency for fhwin.exe.
+Python 3.10+ standard library suffices for planning, exporting, dispatch and checking published tables. Only statistical inference and its tests require `pip install -r research/requirements.txt` in a separate environment. This is **not** a new dependency for frank.exe.
 
 ```powershell
 py -3 research/protocol.py plan --supplement
@@ -93,4 +93,4 @@ The runner is a dry run unless `--execute-driver ABSOLUTE_PATH` names an operato
 
 Each trial record returned by an adapter must include `suite,model,task,round,agent,status,score_pp,wall_us,excluded_us,net_us,provider_us,exec_us`. Add `aligned_us,cost,input_tokens,turns,edits,partial_credit_pp` where measured. Use the exact IDs in the plan. TB4, Science and AutomationBench require binary official scores (0 or 100); ALE and OSWorld allow partial credit. A model failure is **not** missing data: include the official score even for failed trials. Do not pool lockstep, product sessions, or controls into the main family. `--strict-main` checks Table 2 alone. `--strict` requires the full main, ablation and lower-tier grids. Both enforce matching task IDs, round counts, reported versions and effort, net times, and applicable aligned times and costs. The self-hosted Flash comparison uses net time and has no list price. `published.py --compare` reports local minus published Freehand means in score points, USD and normalized minutes for each setting. It refuses a partial or wrong-revision report; it cannot authenticate a verifier, task selection, isolation or calibration. The 42-comparison and 11-comparison families exist only on the complete design. No p-values are inferred from the paper's rounded means.
 
-**Reproduction boundary:** No benchmark datasets, private probes, provider access, historical per-trial logs, official graders, modified Codex control or external agent binaries ship here. The paper used Linux containers and Ubuntu VMs; Git for Windows is not that environment. Offline tests check conformance and synthetic workloads, not the published accuracy, speed, or cost of fhwin.
+**Reproduction boundary:** No benchmark datasets, private probes, provider access, historical per-trial logs, official graders, modified Codex control or external agent binaries ship here. The paper used Linux containers and Ubuntu VMs; Git for Windows is not that environment. Offline tests check conformance and synthetic workloads, not the published accuracy, speed, or cost of frank.

@@ -26,32 +26,32 @@
 
 namespace fh::cli {
 namespace {
-constexpr auto help = R"(fhwin  Native Windows coding agent
+constexpr auto help = R"(frank  Native Windows coding agent
 
-  fhwin doctor                      Check the Git Bash installation offline
-  fhwin /login                      Connect ChatGPT or save an OpenAI API key
-  fhwin /login chatgpt | openai     Start the browser or hidden key prompt
-  fhwin /status | /logout           Inspect or clear saved sign-in
-  fhwin trust | untrust             Set execution permission for this directory
-  fhwin sessions                    List resumable sessions for this directory
-  fhwin acp                         Serve Agent Client Protocol v1 over stdio
-  fhwin mcp                         List configured MCP servers
-  fhwin mcp add NAME [--env K=V] -- PROGRAM [ARGS...]
-  fhwin mcp add NAME --url URL [--header K=V]
-  fhwin mcp remove NAME | tools NAME [TOOL] | call NAME TOOL [JSON]
-  fhwin context [--resume ID]       Inspect saved context (also --json)
-  fhwin history [--resume ID]       Show saved exchanges (also --json)
-  fhwin workspace snapshots|files|show|diff|filehistory|changes [--json]
+  frank doctor                      Check the Git Bash installation offline
+  frank /login                      Connect ChatGPT or save an OpenAI API key
+  frank /login chatgpt | openai     Start the browser or hidden key prompt
+  frank /status | /logout           Inspect or clear saved sign-in
+  frank trust | untrust             Set execution permission for this directory
+  frank sessions                    List resumable sessions for this directory
+  frank acp                         Serve Agent Client Protocol v1 over stdio
+  frank mcp                         List configured MCP servers
+  frank mcp add NAME [--env K=V] -- PROGRAM [ARGS...]
+  frank mcp add NAME --url URL [--header K=V]
+  frank mcp remove NAME | tools NAME [TOOL] | call NAME TOOL [JSON]
+  frank context [--resume ID]       Inspect saved context (also --json)
+  frank history [--resume ID]       Show saved exchanges (also --json)
+  frank workspace snapshots|files|show|diff|filehistory|changes [--json]
                                     Inspect this project's saved evidence offline
-  fhwin history search "phrase"      Search local exchanges across this project
-  fhwin branch [--resume ID]         Fork a session without changing project files
-  fhwin performance [--resume ID]    Aggregate action timings and usage
-  fhwin benchmark [--baseline|--check]  Native offline suite; save or check baseline
-  fhwin timeline [--resume ID]      Show session action timings (also --json)
-  fhwin -p "task"                   Print only the final answer to stdout
-  fhwin -p -                        Read the task from stdin
-  fhwin -c -p "follow up"           Continue here, or use --resume ID
-  fhwin                             Start an interactive session (/help for controls)
+  frank history search "phrase"      Search local exchanges across this project
+  frank branch [--resume ID]         Fork a session without changing project files
+  frank performance [--resume ID]    Aggregate action timings and usage
+  frank benchmark [--baseline|--check]  Native offline suite; save or check baseline
+  frank timeline [--resume ID]      Show session action timings (also --json)
+  frank -p "task"                   Print only the final answer to stdout
+  frank -p -                        Read the task from stdin
+  frank -c -p "follow up"           Continue here, or use --resume ID
+  frank                             Start an interactive session (/help for controls)
 
   --project-context                 Include working directory and instruction files in the first message (off by default)
   --no-snapshots                    Skip automatic workspace recovery for this run
@@ -68,14 +68,14 @@ constexpr auto help = R"(fhwin  Native Windows coding agent
   --api-key-env NAME                Read key from this variable
   --bash PATH                       Absolute path to Git's bin\bash.exe
   --direct-bash                     Experimental fresh Bash without Git's x64 wrapper
-  --home PATH                       Private data directory (or FHWIN_HOME)
+  --home PATH                       Private data directory (or FRANK_HOME)
   --timeout SEC                     Default Bash timeout (120, range 1..86400)
   --max-turns N                     Limit model requests per submission (1000)
   --prices IN,CACHED,OUT[,WRITE]    USD per million tokens
   --max-cost USD                    Stop when session reaches budget
   --version | --help
 
-Use /login inside fhwin or configure OPENAI_API_KEY. Commands run with your permissions,
+Use /login inside frank or configure OPENAI_API_KEY. Commands run with your permissions,
 including access to files and the network. Use a disposable VM for untrusted work.
 )";
 
@@ -246,8 +246,8 @@ std::string login_status(const fs::path& home, bool brief = false) {
 
 bool login(const fs::path& home, std::string method, std::stop_token stop) {
     if (method.empty()) {
-        if (!is_console(STD_INPUT_HANDLE)) throw std::runtime_error("Run fhwin /login in a terminal.");
-        write("Sign in to fhwin\n  1  Continue with ChatGPT (browser)\n  2  Enter an OpenAI API key\n"
+        if (!is_console(STD_INPUT_HANDLE)) throw std::runtime_error("Run frank /login in a terminal.");
+        write("Sign in to Frank\n  1  Continue with ChatGPT (browser)\n  2  Enter an OpenAI API key\n"
               "  3  Connect a different ChatGPT account\nChoose 1, 2 or 3 (Enter for 1, q to cancel): ", true);
         method = line();
         if (method == "q") return false;
@@ -280,8 +280,8 @@ bool login(const fs::path& home, std::string method, std::stop_token stop) {
 
 void sign_out(const fs::path& home, std::stop_token stop) {
     bool revoked = logout(home, stop);
-    write("Signed out. Removed saved API keys and ChatGPT tokens from this fhwin home.\n");
-    if (!revoked) write("Remote revocation was not confirmed. Disconnect fhwin in ChatGPT settings.\n", true);
+    write("Signed out. Removed saved API keys and ChatGPT tokens from this frank home.\n");
+    if (!revoked) write("Remote revocation was not confirmed. Disconnect frank in ChatGPT settings.\n", true);
     if (!env("OPENAI_API_KEY").empty()) write("OPENAI_API_KEY is still set in your environment.\n", true);
 }
 
@@ -327,7 +327,7 @@ constexpr auto commands = R"(  /model [ID]           Choose a model; /model defa
   /sessions  /resume ID List or select project conversations
   /update [status|restart|rollback]  Build, test and switch local versions
   /update evaluate|accept  Measure a candidate or select an eligible proposal
-  /restart [fhwin.exe]  Relaunch this session, optionally with a trusted new build
+  /restart [frank.exe]  Relaunch this session, optionally with a trusted new build
   /timeline [all]        Show last submission or the whole session
   /timeline live|brief|off  Show every step, key actions, or no live timings
   /tools [on|off|last]  Expand or collapse tool results; replay the latest
@@ -403,7 +403,7 @@ int run(Args& a, std::string& id) {
         return a.action == "acp" ? run_acp(a) : run_mcp(a);
     }
     if (a.action == "help") { write(help); return 0; }
-    if (a.action == "version") { write("fhwin " FHWIN_VERSION "\n"); return 0; }
+    if (a.action == "version") { write("frank " FRANK_VERSION "\n"); return 0; }
     if (a.action == "login" || a.action == "status" || a.action == "logout") {
         private_home(a.home);
         Interrupts interrupts;
@@ -492,7 +492,7 @@ int run(Args& a, std::string& id) {
         if (first == std::string::npos) throw std::invalid_argument("The task is empty.");
         auto task = std::string_view(a.task).substr(first);
         if (task.starts_with("/login") || task.starts_with("/logout"))
-            throw std::invalid_argument("Run fhwin /login or fhwin /logout directly, without -p.");
+            throw std::invalid_argument("Run frank /login or frank /logout directly, without -p.");
     }
     widen(a.task);
     SessionInfo info;
@@ -739,9 +739,9 @@ int run(Args& a, std::string& id) {
     };
     if (a.interactive) {
         if (ui) {
-            style.header(prompt.project, FHWIN_VERSION, login_status(a.home,true));
+            style.header(prompt.project, FRANK_VERSION, login_status(a.home,true));
         } else {
-            write("\n  fhwin  " FHWIN_VERSION "   /   " + utf8(cwd) + "\n", true, Ink::heading);
+            write("\n  Frank  " FRANK_VERSION "   /   " + utf8(cwd) + "\n", true, Ink::heading);
             write("  /model   /thinking   /persist   /context   /timeline   /help   /quit\n", true, Ink::muted);
             write("  " + status() + "\n\n", true);
             write(login_status(a.home), true, Ink::muted);
@@ -1017,7 +1017,7 @@ int run(Args& a, std::string& id) {
                         prefs["timing_mode"] = arg; save_preferences(a, cwd, prefs);
                         write("Live timings: " + arg + "\n", true);
                     } else if (arg.empty() || arg == "all") {
-                        if (!store && !a.cont && a.resume.empty()) throw std::invalid_argument("No current session. Run a task or use fhwin timeline.");
+                        if (!store && !a.cont && a.resume.empty()) throw std::invalid_argument("No current session. Run a task or use frank timeline.");
                         show_timeline(store ? info.dir : select_session(a, cwd).dir, arg.empty(), false);
                     } else throw std::invalid_argument("Use /timeline [all|live|brief|off].");
                     continue;
@@ -1092,7 +1092,7 @@ int run(Args& a, std::string& id) {
             if (!store) {
                 const bool project_trusted = trusted(a.home, cwd);
                 if (!project_trusted && !a.allow_exec)
-                    throw std::runtime_error("Host execution is off. Use /trust in fhwin, fhwin trust, or --allow-host-exec. "
+                    throw std::runtime_error("Host execution is off. Use /trust in frank, frank trust, or --allow-host-exec. "
                                              "Commands can access files and the network.");
                 bool resume = a.cont || !a.resume.empty();
                 info = select_session(a, cwd);

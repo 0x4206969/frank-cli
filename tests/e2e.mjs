@@ -10,7 +10,7 @@ import path from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 
 const exe = path.resolve(process.argv[2]);
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "fhwin CLI Ω "));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "frank CLI Ω "));
 const project = path.join(root, "test project");
 const home = path.join(root, "private data");
 fs.mkdirSync(project);

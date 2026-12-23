@@ -1,4 +1,4 @@
-# fhwin user guide
+# Frank user guide
 
 [Project overview](../README.md) · [Build from source](#build-from-source) · [Sign in](#sign-in-from-the-terminal) · [CLI examples](#cli-examples) · [Interactive controls](#interactive-controls) · [Configuration](#configuration) · [Sessions and recovery](#sessions-and-recovery)
 
@@ -12,12 +12,12 @@ New development and paper sessions share the exact Microsoft FreeHand **base pro
 
 Extract the ZIP to a directory you control. Install [Git for Windows](https://gitforwindows.org/) if needed. The executable includes its C++ runtime. It can run without Python, Node.js or WSL.
 
-In PowerShell, set `$fh` to the extracted executable and run the offline check from the project you want to work in.
+In PowerShell, set `$frank` to the extracted executable and run the offline check from the project you want to work in.
 
 ```powershell
-$fh = 'C:\Tools\fhwin\fhwin.exe'
-& $fh doctor
-& $fh --help
+$frank = 'C:\Tools\frank\frank.exe'
+& $frank doctor
+& $frank --help
 ```
 
 **Commands run as your Windows account.** They can change files and access the network. The working directory and Job Objects do not provide a sandbox. Use a disposable VM for untrusted projects. The program sends your task, conversation and tool output to your configured provider. Normal model usage can incur charges.
@@ -25,7 +25,7 @@ $fh = 'C:\Tools\fhwin\fhwin.exe'
 ## Sign in from the terminal
 
 ```powershell
-& $fh
+& $frank
 ```
 
 Type `/login` at the `>` prompt and press Enter. Signing in works before granting host execution. The login menu offers two methods.
@@ -36,44 +36,44 @@ Type `/login` at the `>` prompt and press Enter. Signing in works before grantin
 Use `/status` to see the current sign-in, `/trust` to approve the current project, and `/quit` to exit. You can also sign in directly from PowerShell.
 
 ```powershell
-& $fh /login                 # same menu, also accepts fhwin login
-& $fh /login chatgpt         # open browser sign-in directly
-& $fh /login openai          # hidden API-key prompt
-& $fh /status
-& $fh --allow-host-exec -p 'Summarize how this project builds'
+& $frank /login                 # same menu, also accepts frank login
+& $frank /login chatgpt         # open browser sign-in directly
+& $frank /login openai          # hidden API-key prompt
+& $frank /status
+& $frank --allow-host-exec -p 'Summarize how this project builds'
 ```
 
-**Storage and sign-out.** Windows DPAPI protects saved credentials for your Windows user under the fhwin data folder. Any program running as you can potentially access them. Signing in or out during a conversation closes that session before the next task. `/logout` or `& $fh logout` clears the saved API key and local OAuth tokens and attempts remote revocation of this installation's saved ChatGPT grants. It keeps registration identifiers and account information for later sign-in. It does not delete API keys on OpenAI's platform or unset environment variables. [Manage ChatGPT usage and access](https://chatgpt.com/settings/usage).
+**Storage and sign-out.** Windows DPAPI protects saved credentials for your Windows user under the frank data folder. Any program running as you can potentially access them. Signing in or out during a conversation closes that session before the next task. `/logout` or `& $frank logout` clears the saved API key and local OAuth tokens and attempts remote revocation of this installation's saved ChatGPT grants. It keeps registration identifiers and account information for later sign-in. It does not delete API keys on OpenAI's platform or unset environment variables. [Manage ChatGPT usage and access](https://chatgpt.com/settings/usage).
 
-**How fhwin chooses credentials.** Saved login applies only to the default OpenAI endpoint. An explicit `--api-key-env` takes precedence. Without a saved login, the default is `OPENAI_API_KEY`. No automatic switch to API billing occurs when a ChatGPT request is declined. ChatGPT uses the first listed model for the connection unless configured otherwise. API-key sessions default to `gpt-5.4`. Choose a supported Responses model via `--model`. Dollar budgets apply to API pricing only.
+**How frank chooses credentials.** Saved login applies only to the default OpenAI endpoint. An explicit `--api-key-env` takes precedence. Without a saved login, the default is `OPENAI_API_KEY`. No automatic switch to API billing occurs when a ChatGPT request is declined. ChatGPT uses the first listed model for the connection unless configured otherwise. API-key sessions default to `gpt-5.4`. Choose a supported Responses model via `--model`. Dollar budgets apply to API pricing only.
 
-`--allow-host-exec` authorizes commands for one invocation. It does not import repository instructions. For a known project, `& $fh trust` asks for confirmation and remembers the canonical directory. Trust alone does not add instructions to a prompt. Use `& $fh untrust` to remove that permission. Existing sessions retain their history.
+`--allow-host-exec` authorizes commands for one invocation. It does not import repository instructions. For a known project, `& $frank trust` asks for confirmation and remembers the canonical directory. Trust alone does not add instructions to a prompt. Use `& $frank untrust` to remove that permission. Existing sessions retain their history.
 
 ### CLI examples
 
 With credentials available and the current folder trusted, use these PowerShell commands.
 
 ```powershell
-& $fh                                        # interactive session, /quit to exit
-& $fh -p 'Run the unit tests'                # final reply on stdout, progress on stderr
-& $fh sessions                               # newest local session first
-& $fh -c -p 'Explain the failures'            # continue here
-& $fh --resume 3abf1 -p 'Show the changes'   # replace the example ID prefix
-& $fh --json -p 'Check the build'            # newline-delimited events
-& $fh --max-turns 5 --timeout 60 -p 'Inspect the build configuration'
+& $frank                                        # interactive session, /quit to exit
+& $frank -p 'Run the unit tests'                # final reply on stdout, progress on stderr
+& $frank sessions                               # newest local session first
+& $frank -c -p 'Explain the failures'            # continue here
+& $frank --resume 3abf1 -p 'Show the changes'   # replace the example ID prefix
+& $frank --json -p 'Check the build'            # newline-delimited events
+& $frank --max-turns 5 --timeout 60 -p 'Inspect the build configuration'
 ```
 
-Use `-p -` to read UTF-8 input from stdin. In PowerShell 7, for example, run `Get-Content -Raw task.md | & $fh -p -`. For a task, JSON output includes a final `result` with `status`, `summary` and `session`. Exit codes are 0 for success, 1 for a stopped or failed turn, 2 for setup or local errors, and 130 for an interrupted turn. Ctrl+C or Ctrl+Break cancels the current request or command. Inspect changes before resuming an interrupted job.
+Use `-p -` to read UTF-8 input from stdin. In PowerShell 7, for example, run `Get-Content -Raw task.md | & $frank -p -`. For a task, JSON output includes a final `result` with `status`, `summary` and `session`. Exit codes are 0 for success, 1 for a stopped or failed turn, 2 for setup or local errors, and 130 for an interrupted turn. Ctrl+C or Ctrl+Break cancels the current request or command. Inspect changes before resuming an interrupted job.
 
 ### Interactive controls
 
-Run `fhwin` in Windows Terminal and type `/help`. The two-line welcome shows your project and sign-in method without printing your account email. Use `/status` for account details. The borderless prompt shows status and shortcuts above your draft. The bottom row stays in place while you edit, run tools, or receive a streamed reply. It shows the model, thinking effort, project, branch and usage as space permits. Activity appears immediately above it while a task runs. Context, token counts, and estimated API cost or plan status update when the provider returns usage.
+Run `frank` in Windows Terminal and type `/help`. The two-line welcome shows your project and sign-in method without printing your account email. Use `/status` for account details. The borderless prompt shows status and shortcuts above your draft. The bottom row stays in place while you edit, run tools, or receive a streamed reply. It shows the model, thinking effort, project, branch and usage as space permits. Activity appears immediately above it while a task runs. Context, token counts, and estimated API cost or plan status update when the provider returns usage.
 
-**While FreeHand works:** Type or paste a follow-up at any time during a model request or Bash command. The bottom row previews your draft (`│` marks the caret, `↵` marks a newline). Press **Enter** to steer: the correction goes to the next model request, after any in-flight response and its commands finish. It does not interrupt a running command. Press **Ctrl+Enter** for a separate task, run in submission order after the active task succeeds. Your terminal must send a distinct Ctrl+Enter event. The activity row counts both kinds. Press **Up** on an empty draft to withdraw the latest pending message and edit it. Shift+Enter inserts a newline; Esc clears only the draft. Slash commands stay in the draft until you press Enter at the idle prompt.
+**While Frank works:** Type or paste a follow-up at any time during a model request or Bash command. The bottom row previews your draft (`│` marks the caret, `↵` marks a newline). Press **Enter** to steer: the correction goes to the next model request, after any in-flight response and its commands finish. It does not interrupt a running command. Press **Ctrl+Enter** for a separate task, run in submission order after the active task succeeds. Your terminal must send a distinct Ctrl+Enter event. The activity row counts both kinds. Press **Up** on an empty draft to withdraw the latest pending message and edit it. Shift+Enter inserts a newline; Esc clears only the draft. Slash commands stay in the draft until you press Enter at the idle prompt.
 
 **Stop a turn:** Ctrl+C or Ctrl+Break cancels the active request or command and returns to the same conversation. If a turn stops or fails, unsent prompts and any unfinished draft return to the editor as separate drafts for review instead of sending automatically. It does not undo changes already made; check `/diff` before continuing. In one-shot mode (`-p`), cancellation exits with code 130.
 
-**Find a command:** Type `/` and a name prefix. If no command starts with your search, FreeHand searches descriptions, too: try `/reasoning` for `/thinking` or `/checkpoint` for `/snapshot` and `/snapshots`. Use Up/Down to select and Tab to fill or cycle. Enter fills a partial match first; it only runs a command already in the draft. Esc undoes a completion or closes the suggestions.
+**Find a command:** Type `/` and a name prefix. If no command starts with your search, Frank searches descriptions, too: try `/reasoning` for `/thinking` or `/checkpoint` for `/snapshot` and `/snapshots`. Use Up/Down to select and Tab to fill or cycle. Enter fills a partial match first; it only runs a command already in the draft. Esc undoes a completion or closes the suggestions.
 
 **Editing a draft:** Shift+Enter (or Ctrl+J if your terminal maps Shift+Enter to Enter) inserts a newline. Enter submits. The composer wraps and grows upward to five rows before scrolling. Each submitted message has one `›` marker; wrapped lines and explicit newlines align under the text. Spacing is display-only, not added to model input. Up/Down move between lines, including wrapped lines. Up on the first line and Down on the last browse prompt history. Returning to your draft restores the cursor. Left/Right, Home/End and Delete edit the draft; Esc clears it when the suggestions are closed. Tab cycles slash-command completions.
 
@@ -107,17 +107,17 @@ Set `$env:NO_COLOR = '1'` or `$env:TERM = 'dumb'` to stream raw Markdown without
 
 ### Automatic handoff and exchange history
 
-Run `./start.ps1` in the project directory. It uses the verified local selection, builds if missing and starts `fhwin --persistent`. `./start.ps1 -Rebuild` builds and tests a new, separate copy first. For a one-time migration, `./start.ps1 -Resume FULL_SESSION_ID` waits for the previous writer to exit, then selects and pins that session. Ordinary starts need no ID. Running the executable directly respects `/persist off`.
+Run `./start.ps1` in the project directory. It uses the verified local selection, builds if missing and starts `frank --persistent`. `./start.ps1 -Rebuild` builds and tests a new, separate copy first. For a one-time migration, `./start.ps1 -Resume FULL_SESSION_ID` waits for the previous writer to exit, then selects and pins that session. Ordinary starts need no ID. Running the executable directly respects `/persist off`.
 
-- `/restart` starts a successor console with the same project and session. `/restart D:\path\to\fhwin.exe` switches to a new trusted build after confirmation. The old host releases its lock; background shell jobs do not transfer. One-time execution consent is not carried over.
+- `/restart` starts a successor console with the same project and session. `/restart D:\path\to\frank.exe` switches to a new trusted build after confirmation. The old host releases its lock; background shell jobs do not transfer. One-time execution consent is not carried over.
 - `/sessions` lists this project's session IDs. `/resume PREFIX` selects a session; `/new` starts fresh. Provider, project and login checks still apply before submitting a task.
-- `/history` lists exchanges. `/history 3` reads the third saved task and reply. `/handoff` shows the latest in full. `fhwin history --resume PREFIX --json` exports private records to stdout, one per line.
+- `/history` lists exchanges. `/history 3` reads the third saved task and reply. `/handoff` shows the latest in full. `frank history --resume PREFIX --json` exports private records to stdout, one per line.
 - New builds append each returned result and original prompt to `log/history.jsonl` in that session. It is not the editable transcript, a model-generated summary, or a command replay queue. Use `/memory search WORDS` to look up old exchanges locally. The host does not automatically add them to new requests. The first use of an older session imports user and assistant messages still present in its saved checkpoint. Already deleted messages cannot be reconstructed. A hard crash can leave an unfinished task without an archive entry.
 - **Privacy:** prompts and replies may contain secrets. History remains locally even after transcript edits. Resuming displays a short preview and restores up to 100 prior prompts to the editor. Login and slash commands are not archived as tasks. Keep the data folder private; `/persist off` disables automatic resume, not storage.
 
 ### Local updates from a source checkout (v0.6 preview)
 
-You can keep working in the same conversation as the CLI evolves. From the fhwin source directory in PowerShell:
+You can keep working in the same conversation as the CLI evolves. From the frank source directory in PowerShell:
 
 ```powershell
 .\update.ps1 Status
@@ -125,7 +125,7 @@ You can keep working in the same conversation as the CLI evolves. From the fhwin
 .\start.ps1           # launch the selected build with persistence enabled
 ```
 
-Already in an older host? Run the build in another terminal. Use `./update.ps1 Resolve` to print its full path, then `/restart FULL_PATH_TO_FHWIN.EXE` in the old host. This avoids starting two writers. In the new host:
+Already in an older host? Run the build in another terminal. Use `./update.ps1 Resolve` to print its full path, then `/restart FULL_PATH_TO_FRANK.EXE` in the old host. This avoids starting two writers. In the new host:
 
 | Command | Behavior |
 | --- | --- |
@@ -155,14 +155,14 @@ Search results stay local. The host does not insert notes or other conversations
 From a **trusted Git repository** with a commit, in PowerShell:
 
 ```powershell
-& 'D:\path\to\parallel.ps1' -Fhwin 'D:\path\to\fhwin.exe' `
+& 'D:\path\to\parallel.ps1' -Frank 'D:\path\to\frank.exe' `
     -Tasks @('Add unit tests for the parser','Update command documentation') `
     -MaxTurns 8 -DeadlineSeconds 900 -AllowHostExec
 ```
 
-This runs two to four independent, billable `fhwin -p` processes using your ordinary provider configuration, each in its own detached worktree at the same HEAD. Uncommitted changes are **not included**. This is filesystem separation for development, **not a sandbox**: workers can run commands as you, access the network, other files, and shared Git metadata. Do not use it with untrusted projects. Each worker has its own session, context, workspace recovery and turn limit. An optional API-only `-TotalBudgetUsd` divides a soft spend cap equally (requires pricing; an individual request can overshoot). On timeout or worker failure the script attempts to stop outstanding process trees. No automatic merge, publishing or worktree deletion.
+This runs two to four independent, billable `frank -p` processes using your ordinary provider configuration, each in its own detached worktree at the same HEAD. Uncommitted changes are **not included**. This is filesystem separation for development, **not a sandbox**: workers can run commands as you, access the network, other files, and shared Git metadata. Do not use it with untrusted projects. Each worker has its own session, context, workspace recovery and turn limit. An optional API-only `-TotalBudgetUsd` divides a soft spend cap equally (requires pricing; an individual request can overshoot). On timeout or worker failure the script attempts to stop outstanding process trees. No automatic merge, publishing or worktree deletion.
 
-Inspect `summary.json` in the printed temporary directory for wall time, token and cost data and per-worker timings. Review `fhwin history`, `git status`, commits and untracked files in each worktree. Overlap warnings compare changed paths, not semantic conflicts or ignored files. Save any wanted changes before `git worktree remove PATH`. Remove temporary reports separately when finished.
+Inspect `summary.json` in the printed temporary directory for wall time, token and cost data and per-worker timings. Review `frank history`, `git status`, commits and untracked files in each worktree. Overlap warnings compare changed paths, not semantic conflicts or ignored files. Save any wanted changes before `git worktree remove PATH`. Remove temporary reports separately when finished.
 
 ### Compare local builds
 
@@ -170,11 +170,11 @@ Use `/update evaluate` in a trusted checkout. It builds, runs CTest, then altern
 
 ### Optional per-user ZIP installation
 
-Verify the downloaded ZIP against a trusted checksum before extracting. Run `./install.ps1` **from the extracted package** to install the CLI and worker script under `%LOCALAPPDATA%\Programs\fhwin`. Launch with `& "$env:LOCALAPPDATA\Programs\fhwin\fhwin.ps1"`. Run the installer from a later verified ZIP to switch versions, or `./install.ps1 -Rollback` to select the prior one. Use the same `-Destination` each time if customized. Installs do not edit PATH, require elevation, register services or touch session data. The research toolkit stays in the ZIP. To uninstall, close running copies and remove only the dedicated installation directory. ZIP builds do not run the source updater.
+Verify the downloaded ZIP against a trusted checksum before extracting. Run `./install.ps1` **from the extracted package** to install the CLI and worker script under `%LOCALAPPDATA%\Programs\frank`. Launch with `& "$env:LOCALAPPDATA\Programs\frank\frank.ps1"`. Run the installer from a later verified ZIP to switch versions, or `./install.ps1 -Rollback` to select the prior one. Use the same `-Destination` each time if customized. Installs do not edit PATH, require elevation, register services or touch session data. The research toolkit stays in the ZIP. To uninstall, close running copies and remove only the dedicated installation directory. ZIP builds do not run the source updater.
 
 ### Working context (v0.3)
 
-`/history` is the record of prompts and replies. `/context` is the working set sent to the model. Context edits **do not undo workspace changes**, reduce already-billed tokens or remove anything from the separate history archive. Use `fhwin context [--resume ID] [--json]` for an offline, read-only view of the last checkpoint without credentials or a model call.
+`/history` is the record of prompts and replies. `/context` is the working set sent to the model. Context edits **do not undo workspace changes**, reduce already-billed tokens or remove anything from the separate history archive. Use `frank context [--resume ID] [--json]` for an offline, read-only view of the last checkpoint without credentials or a model call.
 
 | Interactive command | Effect |
 | --- | --- |
@@ -209,9 +209,9 @@ Text-only replies never lock or scan the project. A normal development request (
 | `/undo [N]`, `/redo [N]` | Reverse or reapply the last N **file-changing** requests/restores across the project. Unrelated paths are left alone. New changes discard the redo stack, not saved checkpoints. |
 | `/restore ID` | Preview a **full** checkpoint restore, including independent files. `D` means deletion; paths changed since the latest capture are marked. |
 
-**Before confirming**, check the complete path list. Undo/redo refuses conflicts, including intervening edits between requests. A full restore is intentionally different: it can remove newer files or overwrite your own changes. All three require typing `yes`, recheck disk after confirmation, and save a backup first. Writes are atomic per file, not across the whole tree. If a write fails, fhwin attempts to roll back earlier writes. If the process dies, inspect `/snapshots` and `/diff ID` for the preceding `backup` or `before` checkpoint. No commands are replayed. Restoring files never changes model context or usage. Avoid concurrent editors/builds during capture and restore: this is not filesystem isolation. Changes made **during** a request, including background jobs, cannot be attributed to an author.
+**Before confirming**, check the complete path list. Undo/redo refuses conflicts, including intervening edits between requests. A full restore is intentionally different: it can remove newer files or overwrite your own changes. All three require typing `yes`, recheck disk after confirmation, and save a backup first. Writes are atomic per file, not across the whole tree. If a write fails, frank attempts to roll back earlier writes. If the process dies, inspect `/snapshots` and `/diff ID` for the preceding `backup` or `before` checkpoint. No commands are replayed. Restoring files never changes model context or usage. Avoid concurrent editors/builds during capture and restore: this is not filesystem isolation. Changes made **during** a request, including background jobs, cannot be attributed to an author.
 
-**Privacy and coverage:** Use a dedicated `FHWIN_HOME` outside the project. Snapshots live in `workspaces/<project hash>` there, with SHA-256 deduplication and one writer per project. Contents are local, not encrypted or automatically expired. The scanner includes untracked files and **does not interpret `.gitignore`**. Before first use, add sensitive or generated file/directory names to `.fhwinignore` in the project root (one literal basename per line, applies at all depths, `#` for comments, no paths or wildcards). Default exclusions include Git metadata, `out`, `build`, `node_modules`, common credential/config filenames, some common key signatures and linked files/directories. These are heuristics, **not a guarantee** against capturing secrets. For sensitive projects disable capture. Use a private, access-controlled directory and do not publish it. With all instances closed you can remove the project's workspace store to permanently discard its recovery history.
+**Privacy and coverage:** Use a dedicated `FRANK_HOME` outside the project. Snapshots live in `workspaces/<project hash>` there, with SHA-256 deduplication and one writer per project. Contents are local, not encrypted or automatically expired. The scanner includes untracked files and **does not interpret `.gitignore`**. Before first use, add sensitive or generated file/directory names to `.frankignore` in the project root (one literal basename per line, applies at all depths, `#` for comments, no paths or wildcards). Default exclusions include Git metadata, `out`, `build`, `node_modules`, common credential/config filenames, some common key signatures and linked files/directories. These are heuristics, **not a guarantee** against capturing secrets. For sensitive projects disable capture. Use a private, access-controlled directory and do not publish it. With all instances closed you can remove the project's workspace store to permanently discard its recovery history.
 
 Only regular files up to 16 MiB are covered, not empty directories, links, metadata, alternate streams, the Git database or files outside this directory. The capture limit is 50,000 files / 256 MiB per scan. Excess totals, unreadable files or an unavailable before checkpoint prevent commands from running; if the after scan fails, the before checkpoint remains. Structural file/directory swaps, case-only renames and locked/read-only paths may require manual recovery. Text previews are limited to 1 MiB combined, 2,000 changed lines and 500 bytes per line; large comparisons use a labeled changed-span estimate. These preview limits do not truncate stored bytes.
 
@@ -238,36 +238,36 @@ Use project-relative names, `/` separators, double quotes for spaces and unique 
 Run in the same project directory, using the same private home. No provider, Git checkout or active session is required to read published snapshots. `--json` produces one JSON object per line, including full SHA-256 content references, UTF-8 `text` or binary `base64` for `show`. Substitute real IDs and paths:
 
 ```powershell
-fhwin workspace snapshots --json
-fhwin workspace files ID --json
-fhwin workspace show ID src/app.cpp --lines 20:50 --json
-fhwin workspace diff OLDER NEWER --json
-fhwin workspace filehistory src/app.cpp --json
-fhwin workspace changes --session SESSION_ID --json
+frank workspace snapshots --json
+frank workspace files ID --json
+frank workspace show ID src/app.cpp --lines 20:50 --json
+frank workspace diff OLDER NEWER --json
+frank workspace filehistory src/app.cpp --json
+frank workspace changes --session SESSION_ID --json
 ```
 
-`/history N`, `fhwin history --json`, and JSON history search can include a `workspace` reference with before/after IDs, a working change count and, for older records only, an optional commit. A failed after capture may leave only a before ID. Use `changes` for paired request edits, `snapshots` for all checkpoints. An archived reply is a claim: compare the linked bytes and check current disk separately, especially after undo. Neither the author of an edit nor a passing test result can be inferred from these records.
+`/history N`, `frank history --json`, and JSON history search can include a `workspace` reference with before/after IDs, a working change count and, for older records only, an optional commit. A failed after capture may leave only a before ID. Use `changes` for paired request edits, `snapshots` for all checkpoints. An archived reply is a claim: compare the linked bytes and check current disk separately, especially after undo. Neither the author of an edit nor a passing test result can be inferred from these records.
 
-With automatic workspace snapshots enabled, agent Bash gets `fh-history` as a read-only shorthand for `fhwin workspace`, including `fh-history snapshots --session current --json`. You can ask the agent to use it. It reads already published data for the active directory, even during a request. No new provider tool or prompt is installed. No file body is injected by the references, but **requested output can enter model context and logs** like any Bash output. Bash runs as you, not in a sandbox.
+With automatic workspace snapshots enabled, agent Bash gets `fh-history` as a read-only shorthand for `frank workspace`, including `fh-history snapshots --session current --json`. You can ask the agent to use it. It reads already published data for the active directory, even during a request. No new provider tool or prompt is installed. No file body is injected by the references, but **requested output can enter model context and logs** like any Bash output. Bash runs as you, not in a sandbox.
 
 #### Existing Git-aware snapshots
 
-Remove `--git-snapshots` from launch scripts and use `/snapshot` instead of `/snapshot git`. Existing checkpoints remain readable without a Git checkout. Only snapshots that already contain Git evidence support `show` with `--head`, `--staged`, `--base`, `--ours` or `--theirs` and comparisons such as `/diff ID ID src/app.cpp --from staged --to working`. Missing versions are not fetched. Restore always targets working files. Tightening `.fhwinignore` hides matching paths from inspection but does not erase stored objects or logs. See the [offline workspace-v2 benchmark](../research/workspace-v2.md).
+Remove `--git-snapshots` from launch scripts and use `/snapshot` instead of `/snapshot git`. Existing checkpoints remain readable without a Git checkout. Only snapshots that already contain Git evidence support `show` with `--head`, `--staged`, `--base`, `--ours` or `--theirs` and comparisons such as `/diff ID ID src/app.cpp --from staged --to working`. Missing versions are not fetched. Restore always targets working files. Tightening `.frankignore` hides matching paths from inspection but does not erase stored objects or logs. See the [offline workspace-v2 benchmark](../research/workspace-v2.md).
 
 ### Branching and local history search
 
-- `/branch` creates and switches to an independent continuation. `fhwin branch [--resume ID] [--json]` forks the latest or selected session and prints the new ID. Resume with the original provider options. The child inherits transcript, exchange archive, configuration, usage and budget, not running tools, old output files, timeline or context backups. Its prompt points to its own transcript. Pending edits need validation first. **Branches share the project files and undo stack**, not a Git worktree.
-- `/history search build failure` or `fhwin history search "build failure" --json` searches this directory's saved tasks and replies, not raw tool logs. It returns up to 30 ranked literal phrase matches with snippets, session IDs and exchange numbers. Use `/resume ID` then `/history N` to read one. No model or remote search service is used.
-- Windows SQLite FTS5 indexes exchanges on demand in `history-<project hash>.sqlite` under the private home. Changed archives are refreshed and removed sessions dropped on the next search. Treat indexes as private, like transcripts; close fhwin and delete an index to rebuild it. Deleting a session does not erase its copies in other branches.
+- `/branch` creates and switches to an independent continuation. `frank branch [--resume ID] [--json]` forks the latest or selected session and prints the new ID. Resume with the original provider options. The child inherits transcript, exchange archive, configuration, usage and budget, not running tools, old output files, timeline or context backups. Its prompt points to its own transcript. Pending edits need validation first. **Branches share the project files and undo stack**, not a Git worktree.
+- `/history search build failure` or `frank history search "build failure" --json` searches this directory's saved tasks and replies, not raw tool logs. It returns up to 30 ranked literal phrase matches with snippets, session IDs and exchange numbers. Use `/resume ID` then `/history N` to read one. No model or remote search service is used.
+- Windows SQLite FTS5 indexes exchanges on demand in `history-<project hash>.sqlite` under the private home. Changed archives are refreshed and removed sessions dropped on the next search. Treat indexes as private, like transcripts; close frank and delete an index to rebuild it. Deleting a session does not erase its copies in other branches.
 
 ### Native performance checks
 
-Use `/performance` or `fhwin performance [--resume ID] [--json]` for session action counts, totals, peaks, the five slowest individual steps and cache usage. Percentages use recorded action time, including partial submissions, not idle gaps or summary rows. Wall time sums completed submissions only. A branch starts a fresh timeline but inherits the parent's token counters.
+Use `/performance` or `frank performance [--resume ID] [--json]` for session action counts, totals, peaks, the five slowest individual steps and cache usage. Percentages use recorded action time, including partial submissions, not idle gaps or summary rows. Wall time sums completed submissions only. A branch starts a fresh timeline but inherits the parent's token counters.
 
 ```powershell
-& $fh benchmark                 # offline, disposable project, no API calls
-& $fh benchmark --baseline      # explicitly replace this home's benchmark-v1.json
-& $fh benchmark --check --json  # exit 3 on regression, 2 on missing/incompatible data
+& $frank benchmark                 # offline, disposable project, no API calls
+& $frank benchmark --baseline      # explicitly replace this home's benchmark-v1.json
+& $frank benchmark --check --json  # exit 3 on regression, 2 on missing/incompatible data
 ```
 
 The Windows release workflow also requires [pinned Microsoft comparisons](../tests/compare-runtime.md#replay-microsofts-own-offline-ci-fixtures). It blocks release artifacts if the native executable differs on a checked field or has a slower median than Microsoft's Python runtime on the file-writing fixture, any of ten scripted tasks, or all coding trials pooled. These are fresh process timings on the same Windows runner, not measurements of model quality or of Microsoft's Linux production stack.
@@ -278,7 +278,7 @@ For end-to-end testing from source, see [paired runtime comparisons and coding t
 
 ### Action timings
 
-`fhwin` records a separate timeline for each submitted task, including follow-ups in the same session. Use these commands at the interactive prompt:
+`frank` records a separate timeline for each submitted task, including follow-ups in the same session. Use these commands at the interactive prompt:
 
 | Command | Result |
 | --- | --- |
@@ -291,9 +291,9 @@ For end-to-end testing from source, see [paired runtime comparisons and coding t
 While an answer is streaming, the CLI holds timing lines until the response ends so that they don't break up the text. The busy indicator also shows time spent in the current activity. For `-p`, timing lines go to stderr. `--json` includes `timing` and `timing_summary` events before the final `result`. You can inspect a session offline without submitting another task:
 
 ```powershell
-& $fh timeline                       # latest session here, all submissions
-& $fh timeline --resume 3abf1        # replace with an ID or unique prefix
-& $fh timeline --json | ConvertFrom-Json |
+& $frank timeline                       # latest session here, all submissions
+& $frank timeline --resume 3abf1        # replace with an ID or unique prefix
+& $frank timeline --json | ConvertFrom-Json |
   Where-Object type -eq timing | Sort-Object duration_us -Descending |
   Select-Object -First 10 turn,action,description,output_file,duration_us
 ```
@@ -309,7 +309,7 @@ Each `log/timeline.jsonl` record has a submission ID and `origin_unix_ms`. Each 
 
 ### Editor integration (ACP)
 
-Sign in using the CLI and run `fhwin trust` in the workspace after reviewing its instructions. Configure a trusted ACP v1 editor to launch **the executable** `fhwin.exe` with argument `acp`. Standard input/output carry newline-delimited JSON-RPC, not a terminal UI. The editor must supply an absolute working directory. Do not expose this process to untrusted clients: it runs local commands and can launch client-supplied MCP servers without a per-command prompt.
+Sign in using the CLI and run `frank trust` in the workspace after reviewing its instructions. Configure a trusted ACP v1 editor to launch **the executable** `frank.exe` with argument `acp`. Standard input/output carry newline-delimited JSON-RPC, not a terminal UI. The editor must supply an absolute working directory. Do not expose this process to untrusted clients: it runs local commands and can launch client-supplied MCP servers without a per-command prompt.
 
 Supported methods: `initialize`, `session/new`, `session/load`, `session/prompt`, `session/cancel`. Use the full session ID and same directory to replay history without rerunning commands. One prompt runs at a time per session. Different sessions can run concurrently. Supports text, resource references, embedded text and supported images, not audio. Resource links are not fetched. Configure authentication outside ACP.
 
@@ -318,13 +318,13 @@ Supported methods: `initialize`, `session/new`, `session/load`, `session/prompt`
 Register only trusted programs and endpoints. In PowerShell, replacing the example paths and tool names:
 
 ```powershell
-& $fh mcp add local -- node 'C:\tools\server.mjs'
-& $fh mcp add docs --url https://example.com/mcp --header 'Authorization=Bearer ${DOCS_TOKEN}'
-& $fh mcp
-& $fh mcp tools local
-& $fh mcp tools local status
-& $fh mcp call local status '{}'
-& $fh mcp remove local
+& $frank mcp add local -- node 'C:\tools\server.mjs'
+& $frank mcp add docs --url https://example.com/mcp --header 'Authorization=Bearer ${DOCS_TOKEN}'
+& $frank mcp
+& $frank mcp tools local
+& $frank mcp tools local status
+& $frank mcp call local status '{}'
+& $frank mcp remove local
 ```
 
 Global definitions live under `mcp_servers` in `settings.json`. Use `${NAME}` rather than raw secrets in `--header` or `--env` values. Use an executable, not a shell command string, for stdio. Streamable HTTP supports JSON and event-stream replies over HTTPS (plain HTTP only on numeric loopback); legacy SSE servers are not supported. Restart the CLI to pick up configuration changes.
@@ -353,7 +353,7 @@ The default `enabled: false` disables the early threshold, **not** the fallback 
 
 ### Configuration
 
-The default data folder is `%LOCALAPPDATA%\FreeHandCpp`. Use `FHWIN_HOME` or `--home` to choose a dedicated, private, absolute path on a local fixed drive. New data folders receive a user and SYSTEM access list. Existing folder permissions are preserved. Keep this folder outside your projects.
+The default data folder is `%LOCALAPPDATA%\FrankCLI`. If it does not exist and a `FreeHandCpp` directory is already present, Frank uses that directory in place, including its existing sign-in, project trust and sessions. `--home` takes priority over `FRANK_HOME`, then legacy `FHWIN_HOME`. Both `.frankignore` and `.fhwinignore` are honored for snapshots. Use `FRANK_HOME` or `--home` to choose a dedicated, private, absolute path on a local fixed drive. New data folders receive a user and SYSTEM access list. Existing folder permissions are preserved. Keep this folder outside your projects.
 
 An optional `settings.json` in the data folder supplies defaults. An example configuration is shown below.
 
@@ -368,7 +368,7 @@ An optional `settings.json` in the data folder supplies defaults. An example con
 ```
 
 - Supply a full path to Git's `bin\bash.exe` via `--bash` or the `bash` setting if discovery fails.
-- `--direct-bash` is an experimental, per-invocation shortcut for standard x64 Git for Windows. It starts a **new** `usr\bin\bash.exe` for every command with the normal filtered environment plus Git's path and home setup. Supply the usual `bin\bash.exe` wrapper path to `--bash` even in this mode. Omit `--direct-bash` for the default wrapper, custom installers or `etc\git-bash.config`. Compare `fhwin benchmark` and `fhwin benchmark --direct-bash` offline; the two modes use separate saved baselines. See [paired launch measurements](../research/bash.md).
+- `--direct-bash` is an experimental, per-invocation shortcut for standard x64 Git for Windows. It starts a **new** `usr\bin\bash.exe` for every command with the normal filtered environment plus Git's path and home setup. Supply the usual `bin\bash.exe` wrapper path to `--bash` even in this mode. Omit `--direct-bash` for the default wrapper, custom installers or `etc\git-bash.config`. Compare `frank benchmark` and `frank benchmark --direct-bash` offline; the two modes use separate saved baselines. See [paired launch measurements](../research/bash.md).
 - For another Responses-compatible service set `--api-base https://example.org/v1`. The client appends `/responses`. For authenticated custom services explicitly select their own `--api-key-env NAME`. A changed endpoint never automatically receives the default key. Plain HTTP is permitted only on literal loopback addresses and carries no key.
 - Session resume requires the original working directory, endpoint, credential variable, ChatGPT registration if applicable, and model. Pass the original custom endpoint options again. The session remembers its initial limits and prices. Command-line overrides on resume apply to that invocation.
 - The default OpenAI model uses a local estimate based on [GPT-5.4 standard text rates](https://developers.openai.com/api/docs/models/gpt-5.4) checked on 20 December 2026. A request over 272,000 input tokens uses the long-context rates. Account discounts, regional or priority surcharges, and other services are excluded. The [pinned Microsoft rates](https://github.com/microsoft/FreeHand/blob/200c7d95865d81901c6dc2d9a33a64de433e7803/src/freehand/runtime/agent.py#L96-L193) cover all 52 built-in names, including gateway aliases and per-model long-context thresholds, in `--paper` runs. Names are resolved only for accounting; the wire model is unchanged. An omitted output count on an input-only usage report means zero. Explicit price overrides win; see [historical repricing](../research/README.md#timing-contract). Other gateways outside `--paper` show unknown cost unless usage includes a reported cost or you supply prices.
@@ -385,11 +385,11 @@ Each command gets a fresh Bash process with profiles disabled, a filtered enviro
 
 ## Build from source
 
-Use Visual Studio 2022 Build Tools with Desktop development with C++, a recent Windows SDK, CMake 3.25+, Ninja, Git for Windows and vcpkg. If you have a standalone vcpkg, point `VCPKG_ROOT` at it. Node.js 22+ is required for the test suite, not for running fhwin.
+Use Visual Studio 2022 Build Tools with Desktop development with C++, a recent Windows SDK, CMake 3.25+, Ninja, Git for Windows and vcpkg. If you have a standalone vcpkg, point `VCPKG_ROOT` at it. Node.js 22+ is required for the test suite, not for running frank.
 
 ```powershell
 .\build.ps1 -Package
-.\out\windows\fhwin.exe doctor
+.\out\windows\frank.exe doctor
 ```
 
 The build script configures MSVC x64, builds, runs CTest and optionally creates a ZIP under `out\windows\`. Use `-Preset debug` for debugging or `-SkipTests` for an executable-only build without Node.js and Catch2. From an x64 Developer PowerShell with `VCPKG_ROOT` set, the corresponding release commands are `cmake --preset windows`, `cmake --build --preset windows --parallel 4`, and `ctest --preset windows`.

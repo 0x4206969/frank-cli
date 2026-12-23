@@ -1,4 +1,4 @@
-name: Windows CLI
+name: Frank CLI
 on:
   push:
   pull_request:
@@ -37,16 +37,16 @@ jobs:
       - name: Verify package and measure native benchmarks
         shell: pwsh
         run: |
-          $zip = Get-Item out/windows/fhwin-*-windows-x64.zip
+          $zip = Get-Item out/windows/frank-cli-*-windows-x64.zip
           if ($zip.Count -ne 1) { throw 'Expected one release ZIP' }
           $stage = "$env:RUNNER_TEMP/package"
           Expand-Archive $zip $stage
           & "$env:RUNNER_TEMP/scanner/gitleaks.exe" dir --redact --no-banner $stage
           if ($LASTEXITCODE) { throw 'Package secret scan failed' }
-          $exe = Get-ChildItem $stage -Recurse -Filter fhwin.exe
-          $env:FHWIN_HOME = "$env:RUNNER_TEMP/fhwin-benchmark"
+          $exe = Get-ChildItem $stage -Recurse -Filter frank.exe
+          $env:FHWIN_HOME = "$env:RUNNER_TEMP/frank-benchmark"
           $version = (& $exe.FullName --version).Split(' ')[1]
-          if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$' -or $zip.Name -ne "fhwin-$version-windows-x64.zip") { throw 'Version mismatch' }
+          if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$' -or $zip.Name -ne "frank-cli-$version-windows-x64.zip") { throw 'Version mismatch' }
           & $exe.FullName benchmark --json > out/windows/benchmark.json
           if ($LASTEXITCODE) { throw 'Benchmark failed' }
           "$((Get-FileHash $zip).Hash.ToLower())  $($zip.Name)`n" | Set-Content "$($zip.FullName).sha256" -NoNewline -Encoding ascii
@@ -65,18 +65,18 @@ jobs:
         run: |
           python -m pip install 'pytest>=8,<10' 'prompt_toolkit>=3.0.43' 'rich>=13.7'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $package = Get-ChildItem "$env:RUNNER_TEMP/package" -Recurse -Filter fhwin.exe
-          if ($package.Count -ne 1 -or (Get-FileHash $package.FullName).Hash -ne (Get-FileHash out/windows/fhwin.exe).Hash) { throw 'Packaged executable differs from tested binary' }
-          python -I -X utf8 tests/compare-upstream.py --check-speed out/microsoft out/windows/fhwin.exe out/windows/parity-upstream.json
+          $package = Get-ChildItem "$env:RUNNER_TEMP/package" -Recurse -Filter frank.exe
+          if ($package.Count -ne 1 -or (Get-FileHash $package.FullName).Hash -ne (Get-FileHash out/windows/frank.exe).Hash) { throw 'Packaged executable differs from tested binary' }
+          python -I -X utf8 tests/compare-upstream.py --check-speed out/microsoft out/windows/frank.exe out/windows/parity-upstream.json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify clocks and scripted coding behavior (no model credentials)
         shell: pwsh
         run: |
           py -3 -I tests/compare-functions.py out/microsoft out/windows/fh_runtime_probe.exe > out/windows/parity-functions.json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node tests/compare-runtime.mjs --check-clocks --upstream out/microsoft out/windows/fhwin.exe > out/windows/parity-clocks.json
+          node tests/compare-runtime.mjs --check-clocks --upstream out/microsoft out/windows/frank.exe > out/windows/parity-clocks.json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node tests/compare-runtime.mjs --check-speed --tasks --upstream out/microsoft out/windows/fhwin.exe > out/windows/parity-tasks.json
+          node tests/compare-runtime.mjs --check-speed --tasks --upstream out/microsoft out/windows/frank.exe > out/windows/parity-tasks.json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Preserve failed comparisons without uploading release binaries
         if: failure()
@@ -101,10 +101,11 @@ jobs:
             exit 0
           }
           ./out/base/build.ps1 -SkipTests
-          $env:FHWIN_HOME = "$env:RUNNER_TEMP/fhwin-comparison"
-          ./out/base/out/windows/fhwin.exe benchmark --baseline
+          $env:FHWIN_HOME = "$env:RUNNER_TEMP/frank-comparison"
+          $baseExe = if (Test-Path ./out/base/out/windows/frank.exe) { './out/base/out/windows/frank.exe' } else { './out/base/out/windows/fhwin.exe' }
+          & $baseExe benchmark --baseline
           if ($LASTEXITCODE) { throw 'Baseline failed' }
-          ./out/windows/fhwin.exe benchmark --check --json > out/windows/benchmark-comparison.json
+          ./out/windows/frank.exe benchmark --check --json > out/windows/benchmark-comparison.json
           if ($LASTEXITCODE -eq 3) {
             $report = Get-Content out/windows/benchmark-comparison.json -Raw | ConvertFrom-Json
             foreach ($case in $report.regressions) {
@@ -115,10 +116,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Benchmark comparison failed' }
       - uses: actions/upload-artifact@v4
         with:
-          name: fhwin-windows-x64
+          name: frank-windows-x64
           path: |
-            out/windows/fhwin-*-windows-x64.zip
-            out/windows/fhwin-*-windows-x64.zip.sha256
+            out/windows/frank-cli-*-windows-x64.zip
+            out/windows/frank-cli-*-windows-x64.zip.sha256
             out/windows/benchmark*.json
             out/windows/parity-*.json
           if-no-files-found: error
@@ -131,15 +132,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: fhwin-windows-x64
+          name: frank-windows-x64
       - name: Stage for human review (never publish)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha256sum --check fhwin-*.zip.sha256
-          zip=(fhwin-*-windows-x64.zip)
-          [[ ${#zip[@]} == 1 && ${zip[0]} =~ ^fhwin-([0-9]+\.[0-9]+\.[0-9]+)-windows-x64\.zip$ ]]
+          sha256sum --check frank-cli-*.zip.sha256
+          zip=(frank-cli-*-windows-x64.zip)
+          [[ ${#zip[@]} == 1 && ${zip[0]} =~ ^frank-cli-([0-9]+\.[0-9]+\.[0-9]+)-windows-x64\.zip$ ]]
           tag="v${BASH_REMATCH[1]}"
           gh release create "$tag" "${zip[0]}" "${zip[0]}.sha256" --repo "$GITHUB_REPOSITORY" \
-            --draft --target "$GITHUB_SHA" --title "fhwin $tag" --generate-notes
+            --draft --target "$GITHUB_SHA" --title "frank $tag" --generate-notes

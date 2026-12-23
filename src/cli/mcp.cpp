@@ -205,7 +205,7 @@ struct Connection {
             headers = spec.value("headers",Json::object());
         } else process = std::make_unique<Process>(spec,cwd);
         auto init = request("initialize",{{"protocolVersion","2025-06-18"},{"capabilities",Json::object()},
-                            {"clientInfo",{{"name","fhwin"},{"version","1"}}}},stop);
+                            {"clientInfo",{{"name","frank"},{"version","1"}}}},stop);
         auto version = init.at("protocolVersion");
         require(version == "2025-06-18" || version == "2025-03-26" || version == "2024-11-05" || version == "2025-11-25");
         headers["MCP-Protocol-Version"] = version;
@@ -242,7 +242,7 @@ struct Connection {
 
 std::wstring channel(const std::string& id) {
     require(id.size() == 32 && id.find_first_not_of("0123456789abcdef") == id.npos);
-    return L"\\\\.\\pipe\\fhwin-mcp-" + widen(id);
+    return L"\\\\.\\pipe\\frank-mcp-" + widen(id);
 }
 std::string names(const Json& servers) {
     std::string result;

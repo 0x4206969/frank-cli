@@ -9,11 +9,11 @@ From the source root, with an existing `out` directory:
 ```powershell
 py -3 research/coding.py plan --model offline-placeholder --rounds 2 --trial-cents 5 > out/plan.json
 py -3 research/test_coding.py
-node tests/compare-runtime.mjs --tasks --upstream PATH_TO_FREEHAND_CHECKOUT PATH_TO_FHWIN_EXE > out/replay.json
+node tests/compare-runtime.mjs --tasks --upstream PATH_TO_FREEHAND_CHECKOUT PATH_TO_FRANK_EXE > out/replay.json
 py -3 research/coding.py report out/replay.json
 ```
 
-`plan` only enumerates tasks and hashes the suite; it never starts a client. The example's 10 tasks × 2 arms × 2 rounds = 40 trial slots. At a hypothetical five cents per slot the maximum is 200 cents, **not an estimate or a charge**. The first client alternates by task and by round. Use even round counts for equal first positions on each task. `report FILE` accepts the four-round Microsoft-versus-fhwin `coding-replay-v2` format, not a single-client smoke test. Pricing and token fields are null in replay mode. See [the replay guide](../tests/compare-runtime.md).
+`plan` only enumerates tasks and hashes the suite; it never starts a client. The example's 10 tasks × 2 arms × 2 rounds = 40 trial slots. At a hypothetical five cents per slot the maximum is 200 cents, **not an estimate or a charge**. The first client alternates by task and by round. Use even round counts for equal first positions on each task. `report FILE` accepts the four-round Microsoft-versus-frank `coding-replay-v2` format, not a single-client smoke test. Pricing and token fields are null in replay mode. See [the replay guide](../tests/compare-runtime.md).
 
 ## External studies (operator-supplied isolation required)
 

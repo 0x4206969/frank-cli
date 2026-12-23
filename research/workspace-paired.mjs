@@ -19,7 +19,7 @@ const env = {...process.env};
 for (const k of Object.keys(env)) if (/^(GIT_|FHWIN_|OPENAI_|FREEHAND_)/i.test(k)) delete env[k];
 Object.assign(env,{GIT_CONFIG_GLOBAL:'NUL',GIT_CONFIG_NOSYSTEM:'1',GIT_AUTHOR_NAME:'offline',
     GIT_AUTHOR_EMAIL:'local@example.invalid',GIT_COMMITTER_NAME:'offline',GIT_COMMITTER_EMAIL:'local@example.invalid'});
-const exe = dir => path.join(dir,'fhwin.exe');
+const exe = dir => path.join(dir,'frank.exe');
 const emit = row => console.log(JSON.stringify(row));
 const lines = text => text.trim().split('\n').filter(Boolean).map(s=>JSON.parse(s));
 function run(lab,cmd,args,input='') {

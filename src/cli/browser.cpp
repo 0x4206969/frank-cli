@@ -181,8 +181,8 @@ void reply(SOCKET peer, bool accepted) {
     std::string response = accepted ? "HTTP/1.1 200 OK\r\n" : "HTTP/1.1 400 Bad Request\r\n";
     response += "Connection: close\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n"
                 "Referrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\n\r\n";
-    response += accepted ? "fhwin received your sign-in response. Return to the terminal to check the result."
-                         : "This sign-in response was not accepted. Return to the fhwin terminal.";
+    response += accepted ? "frank received your sign-in response. Return to the terminal to check the result."
+                         : "This sign-in response was not accepted. Return to the frank terminal.";
     send(peer, response.data(), static_cast<int>(response.size()), 0);
     shutdown(peer, SD_SEND);
 }
@@ -210,7 +210,7 @@ Authorization browser_detail::authorize_with(std::string_view host_id, std::stri
     Authorization auth{"", std::string(saved_client_id), random_value(), random_value(),
                        "http://" + host + "/auth/callback"};
     std::string url = "https://auth.openai.com/api/accounts/authorize?response_type=code";
-    if (auth.client_id.empty()) url += "&client_id=dynamic_agent_client&agent_name_hint=fhwin";
+    if (auth.client_id.empty()) url += "&client_id=dynamic_agent_client&agent_name_hint=frank";
     else url += "&client_id=" + form_encode(auth.client_id);
     url += "&ext_agent_host_id=" + form_encode(host_id) + "&redirect_uri=" + form_encode(auth.redirect_uri) +
            "&scope=" + form_encode("openid profile email offline_access resource.invoke chatgpt.tokens.use.direct") +

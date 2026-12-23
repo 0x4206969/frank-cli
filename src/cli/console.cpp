@@ -36,7 +36,7 @@ constexpr Command commands[] = {
     {L"/tools", L"Toggle tool output · /tools last"}, {L"/model", L"Select a model"},
     {L"/thinking", L"Set reasoning effort"}, {L"/context", L"Working context"},
     {L"/history", L"Saved exchanges"}, {L"/handoff", L"Prepare a handoff"},
-    {L"/restart", L"Restart FreeHand"}, {L"/update", L"Manage local builds"},
+    {L"/restart", L"Restart Frank"}, {L"/update", L"Manage local builds"},
     {L"/memory", L"Project notes"},
     {L"/browse", L"Browse the conversation"}, {L"/theme", L"Terminal colors"},
     {L"/resume", L"Continue a session"}, {L"/sessions", L"List sessions"},
@@ -47,7 +47,7 @@ constexpr Command commands[] = {
     {L"/undo", L"Preview undo"}, {L"/redo", L"Preview redo"}, {L"/restore", L"Restore files"},
     {L"/prompt", L"Session prompt"}, {L"/runtime", L"Runtime settings"},
     {L"/performance", L"Session performance"}, {L"/persist", L"Project persistence"},
-    {L"/quit", L"Close FreeHand"}, {L"/status", L"Account and usage"},
+    {L"/quit", L"Close Frank"}, {L"/status", L"Account and usage"},
     {L"/timeline", L"Request timings"}, {L"/trust", L"Review execution permissions"}
 };
 
@@ -384,7 +384,7 @@ void ConsoleStyle::header(const std::string& project, std::string_view version, 
     int w = columns();
     Row title(styled(),w);
     if (w >= 14) title.add(p.mark,L" ƒ/  ");
-    title.add(p.text,L"FreeHand");
+    title.add(p.text,L"Frank");
     auto release = L"  v" + widen(version);
     if (width(release) <= title.left) title.add(p.muted,release);
     if (title.left >= 10) {
@@ -882,7 +882,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
             if (!view.empty() && IS_HIGH_SURROGATE(view.back())) view.remove_suffix(1);
             if (text.empty()) {
                 std::wstring_view label = status.followup ? L"Ask a follow-up…" : L"What would you like to work on?";
-                if (width(label) > entry.left) label = entry.left >= 13 ? L"Ask FreeHand…" : L"Ask…";
+                if (width(label) > entry.left) label = entry.left >= 13 ? L"Ask Frank…" : L"Ask…";
                 entry.clipped(p.muted,label);
             } else entry.add(p.text,view);
             paint(entry);

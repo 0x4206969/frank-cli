@@ -243,7 +243,7 @@ TEST_CASE_METHOD(Project,"Snapshots exclude private, linked and configured files
     private_home(nested);
     CHECK_THROWS(Workspace(nested,cwd,"test"));
     fs::remove_all(nested);
-    atomic_write(cwd / ".fhwinignore","extra\n");
+    atomic_write(cwd / ".frankignore","extra\n");
     for (auto name : {".git","node_modules","out","extra"}) {
         ensure_dir(cwd / name); atomic_write(cwd / name / "sample","do not snapshot");
     }
@@ -376,7 +376,7 @@ TEST_CASE_METHOD(Project,"Local update resolution rejects changed builds and tra
     auto dir = cwd / "out/local";
     auto id = unique_id();
     fs::create_directories(dir / id);
-    auto exe = dir / id / "fhwin.exe";
+    auto exe = dir / id / "frank.exe";
     atomic_write(exe,"candidate");
     Json state{{"active",{{"id",id},{"sha256",digest("candidate")}}}};
     atomic_write(dir / "active.json",state.dump());

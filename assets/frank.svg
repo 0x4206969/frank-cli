@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" role="img" aria-labelledby="title desc">
+  <title id="title">Frank CLI — Frank Reynolds</title>
+  <desc id="desc">A cartoon of Frank with a bald crown, wild dark hair, round glasses, a crooked grin, a gold chain and a black collared shirt, against a sunny yellow terminal badge.</desc>
+  <defs>
+    <clipPath id="badge"><rect x="6" y="6" width="308" height="308" rx="68"/></clipPath>
+    <g id="eye" stroke="#241d1c" stroke-linecap="round">
+      <ellipse rx="34" ry="29" fill="#fff1cc" fill-opacity=".37" stroke-width="6"/>
+      <path d="M-20 1Q0-14 19 1Q-1 14-20 1" fill="#fffbe9" stroke-width="2.5"/>
+      <circle cx="5" cy="-1" r="7" fill="#241d1c"/><circle cx="7" cy="-3" r="2" fill="white" stroke="none"/>
+      <path d="M-17 12Q-2 20 12 13" stroke="#af6544" fill="none" stroke-width="2.5"/>
+      <path d="M-23-14l10-7" stroke="#fff" stroke-width="4"/>
+    </g>
+  </defs>
+  <g clip-path="url(#badge)" stroke="#211d20" stroke-linejoin="round" stroke-linecap="round" stroke-width="5">
+    <rect width="320" height="320" fill="#ffce3c" stroke="none"/>
+    <path d="M19 266L56 190 6 169 66 137 42 77 112 90 136 9 180 65 245 22 242 87 310 83 274 154 320 202 268 215 295 281Z" fill="#ffe579" stroke="none"/>
+    <path d="M27 40l13 12-13 12m21-1h17" fill="none" stroke-width="8"/>
+    <path d="M2 326Q6 267 73 248L110 225H210L252 250Q309 264 322 326" fill="#262531"/>
+    <path d="M96 229Q106 285 157 318Q212 280 220 225" fill="#d27a4b"/>
+    <path d="M92 235Q113 284 157 301Q208 279 230 227" fill="none" stroke="#ffcc48" stroke-width="8"/>
+    <path d="M92 235Q113 284 157 301Q208 279 230 227" fill="none" stroke="#9b551f" stroke-width="8" stroke-dasharray="1 8"/>
+    <path d="M151 316L91 218 51 272 90 264 74 280 118 322M164 316L226 218 269 272 230 264 246 280 201 322" fill="#413d4b"/>
+    <g transform="rotate(-6 160 160)">
+      <path d="M77 174Q29 175 32 139L17 135 38 116 25 100 48 94 37 74 65 83 69 60 97 82H216L237 57 239 77 264 64 258 90 291 86 274 110 298 119 277 134 286 148 248 175Z" fill="#40383b"/>
+      <path d="M42 126l16-9m-6-20 15 13m181-8 12-11m-2 25 15-3" stroke="#888080" fill="none" stroke-width="4"/>
+      <path d="M80 149C50 120 40 158 61 182Q66 195 86 187M241 147C271 120 281 152 261 181Q256 192 238 187" fill="#e89561"/>
+      <path d="M74 139C66 22 226 3 244 117L244 161C271 230 217 258 159 259C90 260 48 218 74 161Z" fill="#f2a872"/>
+      <path d="M80 158Q44 226 131 250Q195 265 225 230Q140 252 96 205Z" fill="#d27a4b" stroke="none"/>
+      <path d="M98 88Q126 48 176 56" stroke="#ffcd97" stroke-width="10" fill="none"/>
+      <path d="M120 85Q160 74 191 84M130 94Q153 87 177 92M96 186Q82 193 87 207M211 183Q227 186 230 201M141 237Q166 243 189 231" stroke="#bd6947" stroke-width="3" fill="none"/>
+      <path d="M74 132L77 161 66 141 56 113 68 117 77 88 90 97ZM242 132L240 159 256 128 253 100 244 107 228 88 225 104Z" fill="#40383b"/>
+      <path d="M77 139L59 132M147 139Q161 131 173 139M240 139L260 132" fill="none" stroke-width="7"/>
+      <use href="#eye" x="112" y="142"/><use href="#eye" x="207" y="142"/>
+      <path d="M86 111Q110 97 140 118M182 116Q199 92 227 103" stroke-width="10" fill="none"/>
+      <path d="M151 144Q147 157 134 167C116 191 187 198 180 174L168 157" fill="#f2a872" stroke-width="4"/>
+      <path d="M133 174Q147 188 171 181" stroke="#c56d49" fill="none" stroke-width="5"/>
+      <path d="M109 202Q150 215 210 191Q198 226 163 226Q130 226 109 202Z" fill="#492b2b"/>
+      <path d="M119 206Q162 214 204 195L198 204Q156 222 126 212Z" fill="#fff9e4" stroke="none"/>
+      <path d="M174 205l2 7M156 208v6" fill="none" stroke-width="2"/>
+    </g>
+  </g>
+  <rect x="6" y="6" width="308" height="308" rx="68" fill="none" stroke="#211d20" stroke-width="9"/>
+</svg>

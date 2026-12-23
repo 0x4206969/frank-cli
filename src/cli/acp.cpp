@@ -254,7 +254,7 @@ int run_acp(const Args& a) {
             if (method == "initialize") {
                 check(!initialized && p.at("protocolVersion").is_number_integer() && p.at("protocolVersion") > 0);
                 initialized = true;
-                result = {{"protocolVersion",1},{"agentInfo",{{"name","fhwin"},{"version",FHWIN_VERSION}}},
+                result = {{"protocolVersion",1},{"agentInfo",{{"name","frank"},{"version",FRANK_VERSION}}},
                           {"authMethods",Json::array()},{"agentCapabilities",{{"loadSession",true},
                           {"promptCapabilities",{{"image",true},{"embeddedContext",true}}},
                           {"mcpCapabilities",{{"http",true},{"sse",false}}}}}};
@@ -266,7 +266,7 @@ int run_acp(const Args& a) {
                 fs::path cwd(widen(field(p,"cwd")));
                 check(cwd.is_absolute() && fs::is_directory(cwd));
                 cwd = local_path(fs::canonical(cwd));
-                if (!trusted(a.home,cwd) && !a.allow_exec) throw Error{-32000,"Run fhwin trust in this directory before using ACP."};
+                if (!trusted(a.home,cwd) && !a.allow_exec) throw Error{-32000,"Run frank trust in this directory before using ACP."};
                 if (method == "session/load") {
                     args.resume = field(p,"sessionId");
                     check(args.resume.size() == 32 && args.resume.find_first_not_of("0123456789abcdef") == std::string::npos);

@@ -126,7 +126,7 @@ Json response(std::initializer_list<Json> items, const char* status = "completed
             {"usage",{{"input_tokens",80},{"output_tokens",20}}}};
 }
 struct Harness {
-    fs::path home = fs::temp_directory_path() / ("fhwin-test-" + unique_id());
+    fs::path home = fs::temp_directory_path() / ("frank-test-" + unique_id());
     Options opts;
     std::unique_ptr<ISessionStore> store;
     FakeModel provider;
@@ -227,10 +227,10 @@ TEST_CASE_METHOD(Harness, "Only fresh provider responses can launch commands") {
     CHECK(shell.executed.empty());
 }
 
-TEST_CASE_METHOD(Harness, "Plan requests group Bash in the fhwin namespace and keep call IDs") {
+TEST_CASE_METHOD(Harness, "Plan requests group Bash in the frank namespace and keep call IDs") {
     opts.chatgpt = true;
     auto action = call("plan-call");
-    action["namespace"] = "fhwin";
+    action["namespace"] = "frank";
     provider.scripted = {response({action}), response({assistant("ok")})};
     REQUIRE(run().status == "done");
     REQUIRE(shell.executed.size() == 1);
@@ -239,9 +239,9 @@ TEST_CASE_METHOD(Harness, "Plan requests group Bash in the fhwin namespace and k
     CHECK(request.at("store") == false);
     auto& group = request.at("tools").at(0);
     CHECK(group.at("type") == "namespace");
-    CHECK(group.at("name") == "fhwin");
+    CHECK(group.at("name") == "frank");
     CHECK(group.at("tools").at(0).at("name") == "bash");
-    CHECK(request.at("input").at(1).at("namespace") == "fhwin");
+    CHECK(request.at("input").at(1).at("namespace") == "frank");
     CHECK(request.at("input").at(2).at("call_id") == "plan-call");
 }
 

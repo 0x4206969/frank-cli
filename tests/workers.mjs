@@ -1,4 +1,4 @@
-// Exercise the real coordinator, two independent fhwin sessions and Git worktrees offline.
+// Exercise the real coordinator, two independent frank sessions and Git worktrees offline.
 import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
 import {once} from 'node:events';
@@ -7,7 +7,7 @@ import path from 'node:path';
 import http from 'node:http';
 import os from 'node:os';
 import {fileURLToPath} from 'node:url';
-const root = fs.mkdtempSync(path.join(os.tmpdir(),'fhwin workers '));
+const root = fs.mkdtempSync(path.join(os.tmpdir(),'frank workers '));
 const repo = path.join(root,'repo'), home = path.join(root,'data');
 fs.mkdirSync(repo); fs.mkdirSync(home);
 const git = (...args) => execFileSync('git',args,{cwd:repo,windowsHide:true});
@@ -39,7 +39,7 @@ try {
     WORKER_SCRIPT:fileURLToPath(new URL('../parallel.ps1',import.meta.url)),TEST_CLI:path.resolve(process.argv[2])};
   delete env.FHWIN_WORKER;
   const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-Command',
-    `& $env:WORKER_SCRIPT -Fhwin $env:TEST_CLI -Tasks @('left','right') -AllowHostExec -DeadlineSeconds 35`],{env,cwd:repo,windowsHide:true});
+    `& $env:WORKER_SCRIPT -Frank $env:TEST_CLI -Tasks @('left','right') -AllowHostExec -DeadlineSeconds 35`],{env,cwd:repo,windowsHide:true});
   let log=''; for(const stream of [child.stdout,child.stderr]) stream.on('data',x=>log+=x);
   const [code]=await once(child,'close');
   assert.equal(code,0,log); assert.equal(requests,4);

@@ -90,7 +90,7 @@ bool resize_menu() {
             auto hint = text.find(L"Terminal colors");
             if (below.Y == info.srWindow.Bottom && info.dwCursorPosition.X == 6 &&
                 static_cast<size_t>(info.dwCursorPosition.Y) == pos/stride &&
-                hint != text.npos && hint == text.rfind(L"Terminal colors") && text.find(L"FreeHand") != text.npos &&
+                hint != text.npos && hint == text.rfind(L"Terminal colors") && text.find(L"Frank") != text.npos &&
                 state.find(L"Esc close") == static_cast<size_t>(rect.Right-rect.Left)-wcslen(L"Esc close") &&
                 menu.starts_with(L"→ /theme") && meta.find(L"ctx 0") != meta.npos) return true;
         } while (GetTickCount64() < until);
@@ -179,7 +179,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
 
     // Transient composer rows are replaced when the draft is submitted.
     // Only advance the transcript search offset past committed content.
-    if (!expect(L"FreeHand")) return 6;
+    if (!expect(L"Frank")) return 6;
     auto committed = cursor;
     if (!expect(resume ? L"› Ask a follow-up" : L"› What would you like to work on?")) return 56;
     CONSOLE_SCREEN_BUFFER_INFO after{};
@@ -187,7 +187,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     auto count = DWORD(after.dwSize.X)*(after.srWindow.Bottom-after.srWindow.Top+1);
     std::wstring visible(count,L' ');
     if (!ReadConsoleOutputCharacterW(output,visible.data(),count,{0,after.srWindow.Top},&written) ||
-        visible.find(L"FreeHand") >= static_cast<size_t>(after.dwSize.X) ||
+        visible.find(L"Frank") >= static_cast<size_t>(after.dwSize.X) ||
         visible.find(L"PowerShell startup") != visible.npos || visible.find(L"STALE") != visible.npos) return 75;
     if (after.dwCursorPosition.Y != after.srWindow.Bottom-1 ||
         visible.substr(visible.size()-after.dwSize.X).find(L"ctx ") == visible.npos) return 76;

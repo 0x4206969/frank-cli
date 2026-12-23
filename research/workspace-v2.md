@@ -9,14 +9,14 @@ Use a trusted Windows Release build with tests enabled, current Git for Windows 
 ```powershell
 $build = 'out/windows' # or an isolated Release test directory
 ctest --test-dir $build -R '^workspace_v2_benchmark$' -V
-node tests/workspace-v2.mjs "$build/fhwin.exe" "$build/fh_workspace_probe.exe"
+node tests/workspace-v2.mjs "$build/frank.exe" "$build/fh_workspace_probe.exe"
 ```
 
 Both commands run the same assertions. The second prints a compact JSON measurement row. No provider, external checkout, API key or network is needed. The test removes its temporary project and private home. The probe is a **test executable for disposable projects**, not an installed utility.
 
 ## Coverage and grading
 
-- Node sets up small, real Git repositories. The native probe invokes the production interactive handlers with child process creation disabled. Capture, restore and recall must work without launching Git or any other subprocess. The grader reads evidence with the actual `fhwin workspace ... --json` command, checks bytes against independent expectations and verifies that capture and restoration leave index bytes alone.
+- Node sets up small, real Git repositories. The native probe invokes the production interactive handlers with child process creation disabled. Capture, restore and recall must work without launching Git or any other subprocess. The grader reads evidence with the actual `frank workspace ... --json` command, checks bytes against independent expectations and verifies that capture and restoration leave index bytes alone.
 - The fixture covers plain directories, unborn and detached branches, staged then edited files, deletion, rename, untracked files, a linked checkout with unavailable Git metadata, subdirectories, conflict markers, binary contents and Unicode paths. Only working bytes should be saved. It checks that a staged-only marker never enters storage, Git filters do not run, and retired capture commands are rejected. It also checks exclusions, deduplication, line selection, selected multi-file restore, refusal, undo and independent edits.
 - The probe records a synthetic reply claiming a ranking change shipped, captures a real temporary C++ implementation and undoes it. It returns production `recall_memory` output, not the answer. Node moves `.git` away, follows the recalled before/after IDs, finds the changed path by diff, verifies absence on disk and in the before snapshot, and checks the exact after text. It also checks that earlier text and binary working bytes remain readable. The recall row must fit the existing 2,400-byte budget without embedding the implementation.
 - Separate native tests exercise edits during confirmation, changing exclusions, legacy indexes, reading older Git layers after publishing a filesystem checkpoint, and recall after undo. `cli_end_to_end` uses a synthetic loopback provider to exercise `fh-history` during the writer lock and verify archive/search references. Run all CTests for those checks.

@@ -71,7 +71,7 @@ TEST_CASE_METHOD(Timeout, "Sign-in accepts only the expected loopback state, hos
     });
     CHECK(location.starts_with("https://auth.openai.com/api/accounts/authorize?response_type=code&"));
     CHECK(field(location, "client_id") == "dynamic_agent_client");
-    CHECK(field(location, "agent_name_hint") == "fhwin");
+    CHECK(field(location, "agent_name_hint") == "frank");
     CHECK(field(location, "ext_agent_host_id") == form_encode(host_id));
     CHECK(field(location, "scope") ==
           form_encode("openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"));

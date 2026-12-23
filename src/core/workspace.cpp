@@ -16,11 +16,11 @@ std::string lower(std::string s) {
 
 bool exclude(const std::string& name, const Names& ignored) {
     static const Names skip = {".git", ".hg", ".svn", ".vs", ".idea", ".vscode", "out", "build", "dist",
-        "node_modules", "vcpkg_installed", ".venv", "__pycache__", ".cache", "target", ".state", ".fhwin",
+        "node_modules", "vcpkg_installed", ".venv", "__pycache__", ".cache", "target", ".state", ".fhwin", ".frank", "frankcli",
         ".freehand", "freehandcpp", ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".config", ".docker",
         ".npmrc", ".pypirc", ".netrc", "_netrc", ".gitconfig", ".git-credentials", ".bash_history", ".python_history", "appsettings.json", "config.yaml", "config.yml", "config.toml", "id_rsa", "id_ed25519",
         "id_ecdsa", "id_dsa", "auth.json", "settings.json", "trust.json", "config.json", "session.json",
-        "session_handoff.md", "implementation_plan.md", ".fhwinignore"};
+        "session_handoff.md", "implementation_plan.md", ".fhwinignore", ".frankignore"};
     auto s = lower(name);
     if (skip.contains(s) || ignored.contains(s) || s.starts_with(".env") || s.starts_with("transcript")) return true;
     for (auto part : {"credential", "secret", "token", "password", "api_key", "apikey", "api-key", ".env.", ".sqlite"})
@@ -33,14 +33,15 @@ bool exclude(const std::string& name, const Names& ignored) {
 
 Names exclusions(const fs::path& root) {
     Names names;
-    auto file = root / ".fhwinignore";
-    if (fs::exists(file)) {
+    for (auto name : {".frankignore", ".fhwinignore"}) {
+        auto file = root / name;
+        if (!fs::exists(file)) continue;
         std::istringstream input(read_file(file));
         for (std::string line; std::getline(input, line);) {
             if (line.ends_with('\r')) line.pop_back();
             if (line.empty() || line[0] == '#') continue;
             if (line.find_first_of("/\\*?") != line.npos)
-                throw std::runtime_error("Use literal file or folder names in .fhwinignore, one per line.");
+                throw std::runtime_error("Use literal file or folder names in the ignore file, one per line.");
             names.insert(lower(line));
         }
     }
@@ -229,7 +230,7 @@ Workspace::Tree Workspace::scan() const {
         auto size = fs::file_size(p);
         if (size > snapshot_file_limit || fs::hard_link_count(p) != 1) { omit(p); continue; }
         if ((total += size) > snapshot_total_limit || tree.size() >= snapshot_count_limit)
-            throw std::runtime_error("Snapshot limit exceeded. Add folder names to .fhwinignore.");
+            throw std::runtime_error("Snapshot limit exceeded. Add folder names to .frankignore.");
         auto data = read_file(p);
         if (data.size() != size) throw std::runtime_error("Workspace changed while scanning.");
         if (sensitive(data)) { omit(p); continue; }
@@ -348,7 +349,7 @@ Json Workspace::read_inventory(size_t i, Names* omitted) const {
     if (omitted) *omitted = data.value("omitted",Names{});
     auto files = data.contains("files") ? std::move(data["files"]) : Json::object();
     for (auto& [name,key] : load(i)) files[name]["working"] = {{"hash",key}};
-    // A project may have tightened .fhwinignore since capture. Apply the
+    // A project may have tightened its snapshot exclusions since capture. Apply the
     // current policy to every historical layer, including rename references.
     auto ignored = exclusions(root_);
     auto allowed = [&](const std::string& name) {

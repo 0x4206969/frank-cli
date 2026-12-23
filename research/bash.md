@@ -28,7 +28,7 @@ The 10.729 ms median difference is 17.9% of the control median. The measurement 
 
 ### Paired coding replay
 
-Node 24.19.0, `coding-replay-v2`, one unmeasured warm-up per mode per task, then four measured pairs for each of ten tasks. Launch order alternated by round. Both arms used the same `--paper` fixture and local HTTP replies. Nothing was discarded. This is a comparison **within fhwin**, not a rerun against the Microsoft client.
+Node 24.19.0, `coding-replay-v2`, one unmeasured warm-up per mode per task, then four measured pairs for each of ten tasks. Launch order alternated by round. Both arms used the same `--paper` fixture and local HTTP replies. Nothing was discarded. This is a comparison **within frank**, not a rerun against the Microsoft client.
 
 | Measured per arm | Wrapper | Direct |
 |---|---:|---:|
@@ -40,4 +40,4 @@ Node 24.19.0, `coding-replay-v2`, one unmeasured warm-up per mode per task, then
 
 Bash action time fell 15.5% in aggregate, and wall time fell 9.5%. Direct launch was faster in 39/40 pairs on Bash time and 36/40 on wall time. The median of paired differences (wrapper minus direct, by task and round) was 42.87 ms and 39.04 ms respectively. The wall clock includes client startup, session work, the fixture and command execution, not grading. These are repeated measurements on ten scripted tasks, not 40 independent task samples or evidence of improved model accuracy. Keep this mode optional pending testing across Git versions, installation layouts, home configurations and machine loads.
 
-Local run identifiers (not release artifacts): `fhwin.exe` SHA-256 `1a6d943d4efd0b6b6f27d0eb1932851bbdd7f25a7f1c507f9d77b2cd32488e06`; fixture SHA-256 `af11146d5d9f1ff68b4ca471926fd626114fe2d766a06968d8d3bd1ab6b0a644`. Raw measurements kept locally in `out/memory-study/startup.json` and `out/memory-study/paired.json`.
+Local run identifiers (not release artifacts): `frank.exe` SHA-256 `1a6d943d4efd0b6b6f27d0eb1932851bbdd7f25a7f1c507f9d77b2cd32488e06`; fixture SHA-256 `af11146d5d9f1ff68b4ca471926fd626114fe2d766a06968d8d3bd1ab6b0a644`. Raw measurements kept locally in `out/memory-study/startup.json` and `out/memory-study/paired.json`.

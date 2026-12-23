@@ -14,7 +14,8 @@ function Check-Build($entry) {
     if ($id -cnotmatch '^(recovery|windows|[a-f0-9]{32})$') { throw 'Invalid build ID' }
     $parent = if ($id.Length -eq 32) { $root } else { $out }
     $dir = Join-Path $parent $id
-    $exe = Join-Path $dir 'fhwin.exe'
+    $exe = Join-Path $dir 'frank.exe'
+    if (!(Test-Path -LiteralPath $exe)) { $exe = Join-Path $dir 'fhwin.exe' }
     foreach ($path in @($dir,$exe)) {
         if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected link: $path" }
     }
@@ -86,7 +87,8 @@ try {
         if (!$current) { throw 'Invalid update record' }
     } else {
         foreach ($id in 'recovery','windows') {
-            $path = Join-Path $out "$id\fhwin.exe"
+            $path = Join-Path $out "$id\frank.exe"
+            if (!(Test-Path -LiteralPath $path)) { $path = Join-Path $out "$id\fhwin.exe" }
             if (Test-Path -LiteralPath $path) { $current = Describe-Build $id $path; break }
         }
     }
@@ -112,9 +114,9 @@ try {
         New-Item -ItemType Directory -Path $dir | Out-Null
         Write-Host "Building and testing $dir"
         & "$PSScriptRoot\build.ps1" -LocalId $id | Out-Host
-        $candidate = Join-Path $dir 'fhwin.exe'
+        $candidate = Join-Path $dir 'frank.exe'
         $version = & $candidate --version
-        if ($LASTEXITCODE -or $version -notmatch '^fhwin \d+\.\d+\.\d+$') { throw 'Startup check failed.' }
+        if ($LASTEXITCODE -or $version -notmatch '^frank \d+\.\d+\.\d+$') { throw 'Startup check failed.' }
         $next = Describe-Build $id $candidate
         if ($Action -eq 'Evaluate') {
             $report = Evaluate-Build $exe $candidate

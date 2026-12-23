@@ -1,6 +1,6 @@
 # Run from a verified, extracted release. No admin rights, PATH or registry changes.
 [CmdletBinding()]
-param([string]$Destination = (Join-Path $env:LOCALAPPDATA 'Programs\fhwin'),[switch]$Rollback)
+param([string]$Destination = (Join-Path $env:LOCALAPPDATA 'Programs\frank'),[switch]$Rollback)
 $ErrorActionPreference = 'Stop'
 if ($Destination -notmatch '^[a-zA-Z]:[\\/]') { throw 'Use an absolute local installation directory.' }
 $versions = Join-Path $Destination 'versions'
@@ -22,30 +22,31 @@ try {
         $next = $old.previous
         if (!$next) { throw 'No previous installation.' }
     } else {
-        $source = Join-Path $PSScriptRoot 'fhwin.exe'
+        $source = Join-Path $PSScriptRoot 'frank.exe'
         $hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
         $id = [guid]::NewGuid().ToString('N')
         $dir = Join-Path $versions $id
         New-Item -ItemType Directory -Path $dir | Out-Null
-        foreach ($file in 'fhwin.exe','parallel.ps1','README.md','nlohmann-json-LICENSE.txt','Microsoft-FreeHand-LICENSE.txt') {
+        foreach ($file in 'frank.exe','parallel.ps1','README.md','LICENSE','NOTICE.md','pi-mono-LICENSE.txt','nlohmann-json-LICENSE.txt','Microsoft-FreeHand-LICENSE.txt') {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $dir
         }
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets') -Destination $dir -Recurse
         $next = @{id=$id;sha256=$hash}
     }
     if ($next.id -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid version.' }
-    $exe = Join-Path $versions "$($next.id)\fhwin.exe"
+    $exe = Join-Path $versions "$($next.id)\frank.exe"
     if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $next.sha256) { throw 'Installation hash mismatch.' }
     $version = & $exe --version
-    if ($LASTEXITCODE -or $version -notmatch '^fhwin \d+\.\d+\.\d+$') { throw 'Installed executable failed startup check.' }
-    Publish (Join-Path $Destination 'fhwin.ps1') @'
+    if ($LASTEXITCODE -or $version -notmatch '^frank \d+\.\d+\.\d+$') { throw 'Installed executable failed startup check.' }
+    Publish (Join-Path $Destination 'frank.ps1') @'
 $ErrorActionPreference = 'Stop'
 $active = ([IO.File]::ReadAllText("$PSScriptRoot\selected.json") | ConvertFrom-Json).active
 if ($active.id -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid installation.' }
-$exe = Join-Path $PSScriptRoot "versions\$($active.id)\fhwin.exe"
+$exe = Join-Path $PSScriptRoot "versions\$($active.id)\frank.exe"
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $active.sha256) { throw 'Installed executable changed.' }
 & $exe @args
 exit $LASTEXITCODE
 '@
     Publish $state (@{active=$next;previous=$old.active} | ConvertTo-Json -Depth 4)
-    Write-Host "$version installed. Run: & '$Destination\fhwin.ps1'"
+    Write-Host "$version installed. Run: & '$Destination\frank.ps1'"
 } finally { $lock.Dispose() }

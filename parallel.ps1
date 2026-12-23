@@ -1,7 +1,7 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$Fhwin,
+    [Alias('Fhwin')][string]$Frank,
     [Parameter(Mandatory)][ValidateCount(2,4)][string[]]$Tasks,
     [switch]$AllowHostExec,
     [ValidateRange(0,1000)][decimal]$TotalBudgetUsd = 0,
@@ -12,20 +12,20 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:FHWIN_WORKER) { throw 'Nested worker runs are disabled.' }
 if (-not $AllowHostExec) { throw 'Workers run host commands. Review the tasks and opt in with -AllowHostExec.' }
-if (!$Fhwin) {
-    if (Test-Path -LiteralPath "$PSScriptRoot\fhwin.exe") { $Fhwin = "$PSScriptRoot\fhwin.exe" }
-    else { $Fhwin = & "$PSScriptRoot\update.ps1" Resolve }
+if (!$Frank) {
+    if (Test-Path -LiteralPath "$PSScriptRoot\frank.exe") { $Frank = "$PSScriptRoot\frank.exe" }
+    else { $Frank = & "$PSScriptRoot\update.ps1" Resolve }
 }
 $budgetFlag = ''
 if ($TotalBudgetUsd) {
     $perWorker = ($TotalBudgetUsd / $Tasks.Count).ToString([Globalization.CultureInfo]::InvariantCulture)
     $budgetFlag = " --max-cost $perWorker"
 }
-if ($Fhwin -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') {
-    throw 'Supply an absolute path to fhwin.exe.'
+if ($Frank -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') {
+    throw 'Supply an absolute path to frank.exe.'
 }
-$exe = Get-Item -LiteralPath $Fhwin
-if ($exe.PSIsContainer -or $exe.Name -ine 'fhwin.exe') { throw 'Invalid executable.' }
+$exe = Get-Item -LiteralPath $Frank
+if ($exe.PSIsContainer -or $exe.Name -ine 'frank.exe') { throw 'Invalid executable.' }
 foreach ($task in $Tasks) {
     if ([string]::IsNullOrWhiteSpace($task)) { throw 'Tasks must be nonempty.' }
 }
@@ -89,7 +89,7 @@ try {
     if ($commit -notmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$') { throw 'Invalid commit.' }
     $root = [IO.Path]::GetFullPath((Invoke-RepoGit $cwd 'rev-parse --show-toplevel').TrimEnd("`r","`n"))
     Write-Host "Base commit: $commit (uncommitted changes excluded)"
-    $base = Join-Path ([IO.Path]::GetTempPath()) ('fhwin-' + [guid]::NewGuid().ToString('N'))
+    $base = Join-Path ([IO.Path]::GetTempPath()) ('frank-' + [guid]::NewGuid().ToString('N'))
     foreach ($dir in @($cwd,$root)) {
         if ($base.StartsWith($dir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
             throw 'Temporary directory is inside the working directory or repository.'
@@ -137,7 +137,7 @@ try {
         $totals.elapsed += $stats.elapsed_us
         if ($stats.cost_known) { $totals.cost += $stats.cost_usd } else { $totals.known = $false }
         $results += @{worker=$i+1;session=$stats.session;metrics=$stats}
-        Write-Host "Worker $($i+1): session $($stats.session), $($stats.input_tokens) input, $($stats.output_tokens) output. Use fhwin history in its worktree."
+        Write-Host "Worker $($i+1): session $($stats.session), $($stats.input_tokens) input, $($stats.output_tokens) output. Use frank history in its worktree."
         $paths = (Invoke-RepoGit $trees[$i] "diff --no-ext-diff --no-renames --name-only -z $commit --") +
                  (Invoke-RepoGit $trees[$i] 'ls-files --others --exclude-standard -z --')
         foreach ($path in ($paths.Split([char]0) | Sort-Object -Unique)) {

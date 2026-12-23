@@ -8,7 +8,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $updater = Join-Path $PSScriptRoot 'update.ps1'
 if ($Resume) {
-    $data = if ($env:FHWIN_HOME) { $env:FHWIN_HOME } else { Join-Path $env:LOCALAPPDATA 'FreeHandCpp' }
+    $data = if ($env:FRANK_HOME) { $env:FRANK_HOME } elseif ($env:FHWIN_HOME) { $env:FHWIN_HOME } else {
+        $current = Join-Path $env:LOCALAPPDATA 'FrankCLI'
+        $legacy = Join-Path $env:LOCALAPPDATA 'FreeHandCpp'
+        if (!(Test-Path -LiteralPath $current) -and (Test-Path -LiteralPath $legacy -PathType Container)) { $legacy } else { $current }
+    }
     $lock = Join-Path $data "locks\$Resume.lock"
     if (Test-Path -LiteralPath $lock) {
         $file = [IO.File]::Open($lock, 'Open', 'ReadWrite', 'ReadWrite')

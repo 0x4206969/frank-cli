@@ -1,7 +1,7 @@
 # Real launcher, updater and installer; substitute only the nested build to avoid recursive CTest.
 param([string]$Exe)
 $ErrorActionPreference = 'Stop'
-$root = Join-Path ([IO.Path]::GetTempPath()) ('fhwin update ' + [guid]::NewGuid().ToString('N'))
+$root = Join-Path ([IO.Path]::GetTempPath()) ('frank update ' + [guid]::NewGuid().ToString('N'))
 $src = Split-Path $PSScriptRoot
 $legacy = Join-Path $root 'out\recovery'
 [void][IO.Directory]::CreateDirectory($legacy)
@@ -11,7 +11,7 @@ function Must-Fail([scriptblock]$operation) {
 }
 try {
     Copy-Item -LiteralPath $Exe -Destination "$legacy\fhwin.exe"
-    foreach ($file in 'update.ps1','install.ps1','parallel.ps1','README.md') { Copy-Item "$src\$file" $root }
+    foreach ($file in 'update.ps1','install.ps1','parallel.ps1','README.md','LICENSE','NOTICE.md') { Copy-Item "$src\$file" $root }
     $updater = Join-Path $root 'update.ps1'
     # Dot-source in a child scope so fixture paths cannot be replaced by update.ps1's locals.
     & {
@@ -23,12 +23,31 @@ try {
         if ((Compare-Runs @($a,$b,$a,$b,$a,$b)).eligible) { throw 'Regression accepted.' }
         if ((Compare-Runs @($a,$a,$a,$a,$a,$a)).eligible) { throw 'Noise accepted.' }
     }
+    # Resolve data directories in a private fixture; no real sessions or login required.
+    $before = $env:LOCALAPPDATA
+    try {
+        $env:FRANK_HOME = $null
+        $env:FHWIN_HOME = $null
+        $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path "$root\fresh").FullName
+        function Check-Home($expected) {
+            $actual = (& $Exe doctor --json | ConvertFrom-Json).home
+            if ($LASTEXITCODE -ne 0 -or [IO.Path]::GetFullPath($actual) -ne $expected) { throw "Unexpected home: $actual (wanted $expected)" }
+        }
+        Check-Home "$root\fresh\FrankCLI"
+        $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path "$root\upgrade").FullName
+        [void][IO.Directory]::CreateDirectory("$root\upgrade\FreeHandCpp")
+        Check-Home "$root\upgrade\FreeHandCpp"
+        $env:FHWIN_HOME = "$root\older override"
+        Check-Home $env:FHWIN_HOME
+        $env:FRANK_HOME = "$root\current override"
+        Check-Home $env:FRANK_HOME
+    } finally { $env:LOCALAPPDATA = $before; $env:FRANK_HOME = $null }
     $env:FHWIN_HOME = Join-Path $root 'data'
     $env:TEST_EXE = $Exe
     Set-Content "$root\build.ps1" -Encoding ascii -Value 'throw "fixture failure"'
     Must-Fail { & $updater Build }
     if ((& $updater Resolve) -ne "$legacy\fhwin.exe") { throw 'Failed build was selected.' }
-    Set-Content "$root\build.ps1" -Encoding ascii -Value 'param($LocalId) Copy-Item $env:TEST_EXE "$PSScriptRoot\out\local\$LocalId\fhwin.exe"'
+    Set-Content "$root\build.ps1" -Encoding ascii -Value 'param($LocalId) Copy-Item $env:TEST_EXE "$PSScriptRoot\out\local\$LocalId\frank.exe"'
     & $updater Build
     $selected = & $updater Resolve
     if ($selected -eq "$legacy\fhwin.exe" -or !(Test-Path $selected)) { throw 'New build not selected.' }
@@ -40,8 +59,10 @@ try {
     Must-Fail { & $updater Resolve }
     & $updater Rollback
     if ((& $updater Resolve) -ne "$legacy\fhwin.exe") { throw 'Cannot recover from corrupted build.' }
-    Copy-Item -LiteralPath $Exe -Destination "$root\fhwin.exe"
+    Copy-Item -LiteralPath $Exe -Destination "$root\frank.exe"
     Copy-Item "$src\src\prompts\Microsoft-FreeHand-LICENSE.txt" $root
+    Copy-Item "$src\src\prompts\pi-mono-LICENSE.txt" $root
+    Copy-Item "$src\assets" $root -Recurse
     Set-Content "$root\nlohmann-json-LICENSE.txt" -Encoding ascii -Value 'fixture'
     $dest = Join-Path $root 'install'
     & "$root\install.ps1" -Destination $dest
@@ -49,5 +70,5 @@ try {
     & "$root\install.ps1" -Destination $dest
     & "$root\install.ps1" -Destination $dest -Rollback
     if ((Get-Content -Raw "$dest\selected.json" | ConvertFrom-Json).active.id -ne $initial) { throw 'Installer rollback failed.' }
-    if ((& "$dest\fhwin.ps1" --version) -notmatch '^fhwin ') { throw 'Launcher failed.' }
+    if ((& "$dest\frank.ps1" --version) -notmatch '^frank ') { throw 'Launcher failed.' }
 } finally { Remove-Item -LiteralPath $root -Force -Recurse }

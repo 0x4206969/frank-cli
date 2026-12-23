@@ -1,10 +1,10 @@
-# FreeHand terminal design: editing, activity and review
+# Frank terminal design: editing, activity and review
 
 Desk study of public docs and implementation at the linked revisions, not a usability trial or a performance ranking. The images belong to their respective projects. No external agent needs to run to compare them.
 
 ## What to borrow
 
-| Reference | Observed behavior | FreeHand decision |
+| Reference | Observed behavior | Frank decision |
 | --- | --- | --- |
 | [Pi · interactive screen][pi-img] | [Fullscreen by default, normal scrollback optional][pi]. Search commands with `/`, paths with `@`. [Up/Down reach history at editor boundaries][keys]. `Enter` while busy steers; a follow-up is separately queued. | Borrow the editor and search. Keep normal scrollback initially; don't overload Enter while busy. File lookup is a separate, explicit action, not an always-on scan. |
 | [Oh My Pi · command demo][omp-img] | [A focused overlay returns to the composer][omp]. [Detailed, concise and hidden tool activity; recoverable drafts][omp-keys]. [History appends and live row replacements are distinct operations][frames]. | Keep the composer alive behind menus. Show compact successes and explicit failures. Don't promise to expand text the terminal already scrolled away; open a separate inspector. |
@@ -37,7 +37,7 @@ The native tests use a private Windows console. ConPTY probes used disposable ho
 
 [Pi][pi] offers a fixed editor and status area in fullscreen mode. [Codex’s bottom pane](https://github.com/openai/codex/blob/main/codex-rs/tui/src/bottom_pane/mod.rs) keeps temporary activity and menus separate from conversation history. [prompt_toolkit](https://github.com/prompt-toolkit/python-prompt-toolkit/blob/main/src/prompt_toolkit/shortcuts/prompt.py) separates continuation prompts from the bottom toolbar.
 
-FreeHand keeps native scrollback, rather than switching the conversation to an alternate screen. The last visible row belongs to model and usage metadata. Above it, the prompt grows upward while editing; activity replaces the prompt while working. A submitted message has one marker, a two-cell continuation indent and whitespace separating it from the surrounding transcript. Adjacent runs of identical styling share a write within each provider delta, not across deltas. The original task, newlines and saved history are unchanged.
+Frank keeps native scrollback, rather than switching the conversation to an alternate screen. The last visible row belongs to model and usage metadata. Above it, the prompt grows upward while editing; activity replaces the prompt while working. A submitted message has one marker, a two-cell continuation indent and whitespace separating it from the surrounding transcript. Adjacent runs of identical styling share a write within each provider delta, not across deltas. The original task, newlines and saved history are unchanged.
 
 ## One scenario for the next preview
 

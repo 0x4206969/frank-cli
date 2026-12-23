@@ -2,7 +2,7 @@
 
 **Recommendation:** keep transcript editing model-controlled and retrieval optional. Before shortening working history, show the user both the space saved and where the first edit would fall. Keep a path back to the original evidence. Neither a large input limit nor a small request body tells us whether an agent will use the right fact.
 
-This review uses the linked paper revisions. Reported model results below are the authors', not fhwin evaluations. The offline checks exercise the host without an inference service.
+This review uses the linked paper revisions. Reported model results below are the authors', not frank evaluations. The offline checks exercise the host without an inference service.
 
 ## What the evidence supports
 
@@ -17,7 +17,7 @@ These studies vary different decisions: **who** decides to intervene, **when**, 
 
 - Liu et al., [Lost in the Middle](https://arxiv.org/abs/2307.03172v3), §§2–3, vary evidence position in multi-document QA and synthetic key lookup. Some models do better at the edges; results vary by model and task. Separate *host omission* (the text is absent) from *model utilization* (the text is present but unused). Rotate the decisive compiler diagnostic across head, middle and tail, both within one output and across turns.
 - Yen et al., [HELMET](https://arxiv.org/abs/2410.02694v3), Figs. 3 and 5, compare model rankings across long-context tasks. Simple synthetic recall is a poor proxy for downstream performance. Pair a marker test with a task requiring a correct patch, preservation of a constraint and a passing regression suite. Do not call marker visibility a solve rate.
-- Packer et al., [MemGPT](https://arxiv.org/abs/2310.08560v2), §2 and Fig. 7, separate main context from recall and archival storage. Nested lookup can require more than one retrieval. In fhwin, a tool result may already be a preview; snapshot recall restores **that item**, not bytes that never entered it. For a long command use its retained output file. For an old trimmed result use `/context recall ID N`. Neither operation replays a possibly side-effecting command.
+- Packer et al., [MemGPT](https://arxiv.org/abs/2310.08560v2), §2 and Fig. 7, separate main context from recall and archival storage. Nested lookup can require more than one retrieval. In frank, a tool result may already be a preview; snapshot recall restores **that item**, not bytes that never entered it. For a long command use its retained output file. For an old trimmed result use `/context recall ID N`. Neither operation replays a possibly side-effecting command.
 
 ### What belongs across sessions
 
@@ -34,7 +34,7 @@ These studies vary different decisions: **who** decides to intervene, **when**, 
 
 ## Offline checks in this repository
 
-`fhwin context --resume ID --json` reads the last saved checkpoint. `trim_prefix_items` counts complete items before the earliest eligible rewrite; `trim_prefix_bytes` sums their compact JSON sizes, the same convention as `item_bytes` (no array delimiters). With no rewrite the entire item sequence counts. `trim_text_bytes` is different: raw UTF-8 output text reclaimed, not escaped JSON. No transcript is changed by this inspection. The prefix excludes provider framing, tokenization and any reuse within the first changed item. **It is not a cache-hit or cost estimate.**
+`frank context --resume ID --json` reads the last saved checkpoint. `trim_prefix_items` counts complete items before the earliest eligible rewrite; `trim_prefix_bytes` sums their compact JSON sizes, the same convention as `item_bytes` (no array delimiters). With no rewrite the entire item sequence counts. `trim_text_bytes` is different: raw UTF-8 output text reclaimed, not escaped JSON. No transcript is changed by this inspection. The prefix excludes provider framing, tokenization and any reuse within the first changed item. **It is not a cache-hit or cost estimate.**
 
 Run the native checks from a tested build directory:
 

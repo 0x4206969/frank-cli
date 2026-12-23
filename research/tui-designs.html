@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FreeHand — Terminal designs</title>
+<title>Frank — Terminal designs</title>
 <style>
 :root {color-scheme:dark; --mono:'Cascadia Mono',Consolas,monospace; --muted:#a3a6b0; --line:#303137; --paper:#17181b}
 * {box-sizing:border-box}
@@ -100,7 +100,7 @@ footer {margin-top:32px; border-top:1px solid var(--line); padding-top:16px; fle
 }
 </style>
 <header>
-  <div class="brand"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 3h18l-3 5H2zm0 7h13l-3 5H2zm0 7h6l-3 5H2z"/></svg>FreeHand</div>
+  <div class="brand"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 3h18l-3 5H2zm0 7h13l-3 5H2zm0 7h6l-3 5H2z"/></svg>Frank</div>
   <span>Windows / TUI studies</span>
 </header>
 <div class="controls">
@@ -163,7 +163,7 @@ function composer(id) {
   const status = running?row('<span class="gold">◌ Running tests</span>',dim('Ctrl+C stop')):
     menu?dim('↑↓ select · Tab fill · Esc close'):diff?dim('← → file · Esc back'):
     scene==='failed'?'<span class="bad">× Test failed</span>': id==='signal'?row(accent('Ready'),dim('/ commands')):'';
-  const project = `freehand-windows ${accent('· main')}`;
+  const project = `frank-cli ${accent('· main')}`;
   const model = `<b>gpt-5.4</b> · high`;
   let footer = row(project,model,'foot')+row('12.4k tok · ctx 8.2k','plan','foot');
   if(id==='signal') footer = row(model,`${accent('main')} · ctx 8.2k`,'foot');
@@ -176,8 +176,8 @@ function render() {
   main.classList.toggle('focus',!!focusId);
   main.innerHTML = concepts.map(({id,name,origin,caption},i)=> {
     if(focusId && id!==focusId) return '';
-    const heading = id==='trace'?row('<strong>FreeHand</strong>','Request 17','project'):
-      row(`<strong>${id==='signal'?'fh':'FreeHand'}</strong> / freehand-windows`,id==='signal'?'#17':accent('main'),'project');
+    const heading = id==='trace'?row('<strong>Frank</strong>','Request 17','project'):
+      row(`<strong>${id==='signal'?'fr':'Frank'}</strong> / frank-cli`,id==='signal'?'#17':accent('main'),'project');
     return `<article class="${id}">
       <div class="top"><div class="title"><span class="index">0${i+1}</span><h2>${name}</h2></div>
       <button data-focus="${id}" aria-label="${focusId?'Compare all':'Expand '+name}">${focusId?'Compare all':'Expand'}

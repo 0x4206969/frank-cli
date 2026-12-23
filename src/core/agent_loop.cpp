@@ -63,7 +63,7 @@ Json request_for(const Options& opts, const Json& history) {
                          {"description", "View a PNG or JPEG file in the task directory."}, {"parameters", params}});
     }
     if (opts.chatgpt) {
-        tools = Json::array({{{"type","namespace"}, {"name","fhwin"},
+        tools = Json::array({{{"type","namespace"}, {"name","frank"},
                               {"description","Local Windows project shell"}, {"tools", tools}}});
     }
     input.get_ref<Json::array_t&>().reserve(history.size());
@@ -170,7 +170,7 @@ std::string execute(const Json& call, const Options& opts, const fs::path& file,
                     IShell& shell, ShellStats& stats, std::stop_token stop, const Sink& emit) {
     if (call.value("name", "") != "bash") return "Unknown tool. Nothing was run.";
     if (call.contains("namespace") && !call["namespace"].is_null() &&
-        (!opts.chatgpt || call["namespace"] != "fhwin"))
+        (!opts.chatgpt || call["namespace"] != "frank"))
         return "Unknown tool namespace. Nothing was run.";
     if (call.value("status", incomplete ? "incomplete" : "completed") != "completed")
         return "Incomplete tool call. Nothing was run.";

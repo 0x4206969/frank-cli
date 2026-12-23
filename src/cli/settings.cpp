@@ -228,7 +228,7 @@ Args parse(int argc, wchar_t** argv) {
             a.action = "search"; a.query = val();
         } else if ((arg == "workspace" || arg == "performance" || arg == "benchmark" || arg == "branch" || arg == "context" || arg == "history" || arg == "timeline" || arg == "doctor" || arg == "sessions" || arg == "trust" || arg == "untrust") && a.action == "run")
             a.action = arg;
-        else throw std::invalid_argument("Unknown argument. Run fhwin --help for usage.");
+        else throw std::invalid_argument("Unknown argument. Run frank --help for usage.");
     }
     if (!a.resume.empty() && (a.cont || !valid_id(a.resume))) throw std::invalid_argument("Invalid session selector.");
     if (a.action != "run" && (print || a.cont || (!a.resume.empty() && a.action != "performance" && a.action != "branch" && a.action != "timeline" && a.action != "history" && a.action != "context") || (a.action != "acp" && (a.allow_exec || !a.flags.empty()))))
@@ -245,11 +245,14 @@ Args parse(int argc, wchar_t** argv) {
         throw std::invalid_argument("--persistent and --new are interactive only.");
     if (a.fresh && (a.cont || !a.resume.empty())) throw std::invalid_argument("Cannot resume with --new.");
     if (a.interactive && a.json) throw std::invalid_argument("Use --json with -p.");
-    if (a.home.empty()) a.home = widen(env("FHWIN_HOME"));
+    if (a.home.empty()) a.home = widen(env("FRANK_HOME"));
+    if (a.home.empty()) a.home = widen(env("FHWIN_HOME")); // Previous client.
     if (a.home.empty()) {
         auto data = env("LOCALAPPDATA");
-        if (data.empty()) throw std::invalid_argument("Set FHWIN_HOME to a private absolute directory.");
-        a.home = fs::path(widen(data)) / "FreeHandCpp";
+        if (data.empty()) throw std::invalid_argument("Set FRANK_HOME to a private absolute directory.");
+        auto base = fs::path(widen(data));
+        a.home = base / "FrankCLI";
+        if (!fs::exists(a.home) && fs::is_directory(base / "FreeHandCpp")) a.home = base / "FreeHandCpp";
     }
     if (!a.home.is_absolute()) throw std::invalid_argument("Provide an absolute --home path.");
     a.home = local_path(a.home);
@@ -460,7 +463,7 @@ Config settings(const Args& a, const fs::path& dir, bool resume) {
         if (cfg.key_env.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
             != std::string::npos) throw std::invalid_argument("Invalid API key environment name.");
         cfg.api_key = env(cfg.key_env);
-        if (cfg.api_key.empty()) throw std::runtime_error("Missing " + cfg.key_env + ". Run fhwin /login or set the variable.");
+        if (cfg.api_key.empty()) throw std::runtime_error("Missing " + cfg.key_env + ". Run frank /login or set the variable.");
     } else if (openai) throw std::runtime_error("An API key environment name is required.");
     return cfg;
 }

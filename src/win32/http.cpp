@@ -175,7 +175,7 @@ Client::Client(std::string api_base, std::string api_key, Operation op) : impl_(
     }
 
     // Loopback tests and local models must not route through the user's web proxy.
-    client.session.reset(WinHttpOpen(L"fhwin/0.4", loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY :
+    client.session.reset(WinHttpOpen(L"frank/0.6", loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY :
                                      WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                                      WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
     int timeout = model ? 300000 : 20000;
