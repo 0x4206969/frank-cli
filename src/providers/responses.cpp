@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <mutex>
 #include <random>
@@ -49,6 +50,38 @@ bool terminal_error(const Json& error) {
     auto code = field(error, "code");
     if (code.empty()) code = field(error, "type");
     return std::ranges::find(codes, lower(code)) != std::end(codes);
+}
+
+// Do not pass an arbitrary server message, code or echoed request to the
+// console or journal. Only this exception is eligible for stream recovery.
+struct StreamFailure : ProviderError {
+    std::optional<unsigned> advised_ms;
+    explicit StreamFailure(std::string reason, std::optional<unsigned> wait = {})
+        : ProviderError("error", std::move(reason)), advised_ms(wait) {}
+};
+
+[[noreturn]] void stream_failed(const Json& error) {
+    auto failure = classify_error(200, error);
+    if (failure.code != "error" || terminal_error(error) || field(error,"param").starts_with("reasoning.") ||
+        field(error,"param") == "reasoning_effort" || lower(field(error,"message")).find("effort") != std::string::npos)
+        throw failure;
+    auto code = lower(field(error,"code"));
+    if (code.empty()) code = lower(field(error,"type"));
+    std::optional<unsigned> wait;
+    if (auto it = error.find("retry_after_ms"); it != error.end() && it->is_number()) {
+        double ms = it->get<double>();
+        if (ms > 30000) throw ProviderError("error", "Provider requested a wait longer than 30 seconds. Try again later.");
+        if (ms >= 0) wait = static_cast<unsigned>(std::ceil(ms));
+    }
+    if (code == "server_overloaded" || code == "policy_capacity_unavailable") {
+        if (!wait) throw ProviderError("error", "Provider capacity unavailable. Try again later.");
+        throw StreamFailure("Provider capacity unavailable.",wait);
+    }
+    if (code == "server_error" || code == "internal_server_error")
+        throw StreamFailure("Provider reported an internal server error.",wait);
+    if (code == "rate_limit_exceeded" || code == "rate_limit_error")
+        throw StreamFailure("Provider rate limit reached.",wait);
+    throw StreamFailure("Provider reported a failed response during streaming.",wait);
 }
 
 [[noreturn]] void malformed() {
@@ -118,7 +151,12 @@ ProviderError classify_error(unsigned status, const Json& error) {
         return {"history_rejected", "The provider rejected the submitted conversation history."};
     if (status == 401 || status == 403)
         return {"error", "Provider access denied. Check the API key and permissions."};
-    if (code == "insufficient_quota") return {"error", "Provider quota exhausted."};
+    if (code == "insufficient_quota" || code == "quota_exceeded" || code == "billing_hard_limit_reached" ||
+        code == "usage_limit_reached") return {"error", "Provider quota exhausted. Check billing and usage limits."};
+    if (code == "invalid_api_key" || code == "authentication_error" || code == "permission_error")
+        return {"error", "Provider access denied. Check /status and account permissions."};
+    if (code == "invalid_request_error" || code == "invalid_prompt")
+        return {"error", "Provider rejected the request. Check the model and request settings."};
     if (code == "model_not_found") return {"error", "The selected model is unavailable."};
     if (status == 429) return {"error", "The provider rate limit was reached. Try again later."};
     if (status >= 300 && status < 400) return {"error", "Provider redirect blocked. Check the API base URL."};
@@ -171,14 +209,41 @@ void Stream::line() {
 }
 
 void Stream::dispatch() {
-    if (data_ == "[DONE]") throw ProviderError("error", "Stream ended without a final response.");
+    if (data_ == "[DONE]") throw StreamFailure("Stream ended without a final response.");
     auto packet = Json::parse(data_, nullptr, false);
     if (!packet.is_object()) malformed();
     auto kind = field(packet, "type");
     if (kind.empty()) kind = event_;
+    // Only Microsoft-style completed public parts are journaled. Buffer them
+    // per attempt; a failed connection must never publish a partial summary.
+    if (kind == "response.reasoning_summary_part.done") {
+        if (!summary_.empty()) completed_summaries_.push_back(std::move(summary_));
+        summary_.clear();
+        summary_chars_ = 0;
+    } else if (kind == "response.reasoning_summary_part.added") {
+        summary_.clear();
+        summary_chars_ = 0;
+    }
+    if (summary_open_ && (kind == "response.reasoning_summary_part.done" ||
+        kind == "response.reasoning_summary_part.added" || kind == "response.output_text.delta" ||
+        kind == "response.output_item.done" || kind == "response.completed" || kind == "response.incomplete")) {
+        summary_open_ = false;
+        if (emit_) emit_({{"type", "reasoning_summary_end"}});
+    }
     if (kind == "error") {
-        throw classify_error(200, packet.contains("error") ? packet.at("error") : packet);
+        auto error = packet.contains("error") && packet.at("error").is_object() ? packet.at("error") : packet;
+        if (packet.contains("code") && packet.at("code").is_string()) error["code"] = packet.at("code");
+        stream_failed(error);
     } else if (kind == "response.reasoning_summary_text.delta" && packet.contains("delta") && packet.at("delta").is_string()) {
+        summary_open_ = true;
+        // Upstream slices summary[:20000] by Unicode code point, not byte.
+        for (unsigned char byte : packet.at("delta").get_ref<const std::string&>()) {
+            if ((byte & 0xc0) != 0x80) {
+                if (summary_chars_ == 20000) break;
+                ++summary_chars_;
+            }
+            summary_ += static_cast<char>(byte);
+        }
         if (emit_) emit_({{"type", "reasoning_summary"}, {"text",packet.at("delta")}});
     } else if (kind == "response.output_text.delta") {
         if (!packet.contains("delta") || !packet.at("delta").is_string()) malformed();
@@ -186,21 +251,38 @@ void Stream::dispatch() {
     } else if (kind == "response.refusal.delta" || kind == "response.refusal.done") {
         refusal_ = true;
     } else if (kind == "response.output_item.done") {
-        if (!packet.contains("output_index") || !packet.at("output_index").is_number_integer() ||
-            packet.at("output_index") < 0 || packet.at("output_index") > 1000000 ||
-            !packet.contains("item") || !packet.at("item").is_object()) malformed();
-        int index = packet.at("output_index").get<int>();
-        if (!items_.emplace(index, std::move(packet.at("item"))).second) malformed();
-        refusal_ |= refusal_item(items_.at(index));
+        if (!packet.contains("item") || !packet.at("item").is_object()) malformed();
+        const auto index = packet.find("output_index");
+        const bool indexed = index != packet.end() && !index->is_null();
+        if (indexed && (!index->is_number_integer() || *index < 0 || *index > 1000000)) malformed();
+        const auto position = indexed ? index->get<size_t>() : items_.size();
+        auto item = std::move(packet.at("item"));
+        refusal_ |= refusal_item(item);
+        // Microsoft FreeHand #570: a replay replaces its indexed item in
+        // this stream, never another call or an unindexed neighbor.
+        if (indexed) {
+            auto [first,last] = items_.equal_range(position);
+            for (; first != last; ++first) {
+                if (!first->second.indexed) continue;
+                first->second.value = std::move(item);
+                return;
+            }
+        }
+        items_.emplace(position,Item{indexed,std::move(item)});
     } else if (kind == "response.completed" || kind == "response.incomplete" || kind == "response.failed") {
         if (!packet.contains("response") || !packet.at("response").is_object()) malformed();
         auto response = std::move(packet.at("response"));
-        if (kind == "response.failed") throw classify_error(200, response.value("error", Json{}));
+        if (kind == "response.failed") stream_failed(response.value("error", Json{}));
         if (field(response, "status") != kind.substr(9)) malformed();
-        // Some providers only supply status and usage in the final event.
-        if (!items_.empty() && (!response.contains("output") || response.at("output").empty())) {
+        // The stream's completed items take precedence over a stale final
+        // list, but a refusal in either source must still stop execution.
+        if (!items_.empty()) {
+            if (response.contains("output") && !response.at("output").is_null()) {
+                validate(response);
+                for (const auto& item : response.at("output")) refusal_ |= refusal_item(item);
+            }
             auto& output = response["output"] = Json::array();
-            for (auto& pair : items_) output.push_back(std::move(pair.second));
+            for (auto& pair : items_) output.push_back(std::move(pair.second.value));
         }
         validate(response);
         const auto& output = response.at("output");
@@ -211,7 +293,10 @@ void Stream::dispatch() {
 }
 
 Json Stream::finish() {
-    if (result_.is_null()) throw ProviderError("error", "Stream interrupted before its final response.");
+    if (result_.is_null()) throw StreamFailure("Stream interrupted before its final response.");
+    if (emit_) for (const auto& text : completed_summaries_)
+        emit_({{"type","reasoning"},{"text",text}});
+    completed_summaries_.clear();
     return std::move(result_);
 }
 
@@ -233,11 +318,25 @@ public:
 
     Json respond(const Json& request, std::stop_token stop, const Sink& emit) override {
         const auto body = api_ == "responses" ? request.dump() : wire::request(api_, request).dump();
+        Json headers = Json::object();
+        if (api_ == "responses" && !paper_ && request.contains("prompt_cache_key"))
+            headers["session_id"] = request.at("prompt_cache_key");
         constexpr std::size_t max_reply = 64 * 1024 * 1024, max_error = 128 * 1024;
-        for (unsigned attempt = 0;; ++attempt) {
-            unsigned delay_ms = 500u << attempt, retry_status = 0;
+        unsigned requests = 0, streams = 0, connections = 0;
+        for (;;) {
+            if (stop.stop_requested()) throw Cancelled{};
+            unsigned retry_status = 0;
             std::optional<unsigned> advised_ms;
-            Stream stream(emit);
+            bool partial_text = false;
+            // Every wire attempt owns its own deltas, proposed tools and pending
+            // summaries. Only a terminal response can reach the agent loop.
+            Stream stream([&](const Json& event) {
+                if (event.at("type") == "text" && event.at("text") != "") partial_text = true;
+                if (emit) emit(event);
+            });
+            enum class Layer { request, stream, connection };
+            Layer layer = Layer::request;
+            std::string reason;
             std::string buffered;
             std::size_t received = 0;
             bool first = true;
@@ -256,7 +355,7 @@ public:
                     if (!head.json && api_ == "responses") return stream.feed(bytes);
                     buffered += bytes;
                     return false;
-                });
+                }, headers);
                 if (reply.status == 200 && api_ != "responses")
                     return wire::response(api_, Json::parse(buffered));
                 if (reply.status == 200)
@@ -265,26 +364,45 @@ public:
                 auto payload = Json::parse(buffered, nullptr, false);
                 const auto& error = payload.contains("error") ? payload.at("error") : payload;
                 auto failure = classify_error(reply.status, error);
-                const bool transient = reply.status == 408 || reply.status == 429 || reply.status == 500 ||
-                                       reply.status == 502 || reply.status == 503 || reply.status == 504;
-                if (!transient || attempt >= 4 || failure.code != "error" ||
-                    terminal_error(error) || reply.retry_after_ms.value_or(0) > 30000)
+                if (failure.code != "error" || terminal_error(error) || reply.retry_after_ms.value_or(0) > 30000)
                     throw failure;
+                const auto code = lower(field(error,"code"));
+                const bool limited = code == "rate_limit_exceeded" || code == "rate_limit_error";
+                if (reply.status >= 500 && requests < 4) layer = Layer::request;
+                else if (reply.status == 408 || reply.status == 409 ||
+                         (reply.status == 429 && (limited || reply.retry_after_ms)) ||
+                         (reply.status >= 500 && reply.retry_after_ms)) layer = Layer::stream;
+                else throw failure;
+                reason = "HTTP " + std::to_string(reply.status) + ".";
                 retry_status = reply.status;
                 advised_ms = reply.retry_after_ms;
-            } catch (const http::TransientError&) {
-                if (received || attempt >= 2) throw;
+            } catch (const StreamFailure& failure) {
+                layer = Layer::stream;
+                retry_status = 200;
+                reason = failure.what();
+                advised_ms = failure.advised_ms;
+            } catch (const http::TransientError& failure) {
+                layer = received ? Layer::stream : Layer::connection;
+                reason = failure.what();
             }
-            if (paper_) {
-                // agent.py:retry_delay uses 200 ms exponential delays with ±10% jitter;
-                // explicit server advice replaces the delay instead of setting a floor.
-                if (advised_ms) delay_ms = *advised_ms;
-                else {
-                    const unsigned base = 200u << attempt;
-                    delay_ms = std::uniform_int_distribution<unsigned>(base - base/10, base + base/10)(rng());
-                }
-            } else delay_ms = std::max(delay_ms, advised_ms.value_or(0));
-            if (emit) emit({{"type", "retry"}, {"attempt", attempt + 1}, {"delay_ms", delay_ms}, {"http_status", retry_status}});
+            if (stop.stop_requested()) throw Cancelled{};
+            if (stream.refused()) throw ProviderError("refusal", "The provider declined this request.");
+            if (partial_text)
+                throw ProviderError("error",reason + " Not retried after partial assistant text. Resume to continue.");
+            const bool reconnect = layer == Layer::stream;
+            const bool connect = layer == Layer::connection;
+            auto& count = reconnect ? streams : connect ? connections : requests;
+            const unsigned limit = reconnect ? 5 : connect ? 2 : 4;
+            const std::string name = reconnect ? "stream" : connect ? "connection" : "request";
+            if (count >= limit)
+                throw ProviderError("error",reason + " Stopped after " + std::to_string(count) + " " + name + " retries.");
+            if (reconnect) requests = 0; // A new stream gets its own request retry budget.
+            const unsigned base = 200u << count;
+            const unsigned delay_ms = advised_ms ? *advised_ms :
+                std::uniform_int_distribution<unsigned>(base - base/10, base + base/10)(rng());
+            ++count;
+            if (emit) emit({{"type", "retry"}, {"layer",name}, {"reason",reason}, {"max_retries",limit},
+                            {"attempt", count}, {"delay_ms", delay_ms}, {"http_status", retry_status}});
             std::mutex mutex;
             std::unique_lock lock(mutex);
             std::condition_variable_any{}.wait_for(lock, stop, std::chrono::milliseconds(delay_ms), []{ return false; });

@@ -23,10 +23,15 @@ void configure_request(Json& request, const Options& opts) {
     if (opts.thinking != "default") request["reasoning"] = {{"effort", opts.thinking}};
     if (opts.api != "responses") return;
     request["parallel_tool_calls"] = true;
+    if (!opts.paper) {
+        request["include"] = Json::array({"reasoning.encrypted_content"});
+        if (opts.thinking == "default") request["reasoning"]["effort"] = "medium";
+    }
     if (!opts.paper && !opts.session.empty()) {
         request["prompt_cache_key"] = utf8(opts.session.filename());
-        if (opts.interactive && opts.thinking != "none" && opts.thinking != "default")
+        if (opts.interactive) {
             request["reasoning"]["summary"] = "auto";
+        }
     }
 }
 
@@ -53,6 +58,37 @@ bool replayable(const Json& item) {
     return content != item.end() && content->is_string() && !content->get_ref<const std::string&>().empty();
 }
 
+} // namespace
+
+// Microsoft runtime/providers.py:Responses.digest. Keep validation metadata
+// (including status and namespace) on the original call until execution.
+Json response_history(const Options& opts, const Json& output) {
+    Json history = Json::array();
+    for (const auto& item : output) {
+        if (!replayable(item)) continue;
+        const auto type = item.at("type").get_ref<const std::string&>();
+        if (opts.paper || opts.api != "responses") {
+            history.push_back(item);
+            if (type == "function_call") history.back().erase("status");
+            continue;
+        }
+        auto keep = [&](std::initializer_list<const char*> keys) {
+            Json result = Json::object();
+            for (auto key : keys) if (auto it = item.find(key); it != item.end()) result[key] = *it;
+            history.push_back(std::move(result));
+        };
+        if (type == "reasoning") keep({"type","id","summary","encrypted_content","content"});
+        else if (type == "function_call") {
+            keep({"type","id","call_id","name","arguments"});
+            if (opts.chatgpt && item.contains("namespace")) history.back()["namespace"] = item.at("namespace");
+        } else if (type == "message" && item.value("role", "assistant") != "user") {
+            history.push_back({{"type","message"}, {"role",item.value("role","assistant")},
+                               {"id",item.value("id",Json{})}, {"content",item.value("content",Json::array())}});
+        } else history.push_back(item);
+    }
+    return history;
+}
+
 Json request_for(const Options& opts, const Json& history) {
     Json input = Json::array();
     auto tools = tool_specs("the current Git for Windows user", opts.interactive && !opts.paper);
@@ -70,7 +106,9 @@ Json request_for(const Options& opts, const Json& history) {
     for (auto item : history) {
         // Stateless requests keep call_id pairing but don't rely on server-stored objects.
         if (!replayable(item)) continue;
-        item.erase("id");
+        const auto type = item.value("type", "");
+        if (opts.paper || opts.api != "responses" || type == "message" || type == "function_call" || type == "reasoning")
+            item.erase("id");
         input.push_back(std::move(item));
     }
     Json request = {{"model", opts.model}, {"instructions", opts.instructions},
@@ -81,6 +119,7 @@ Json request_for(const Options& opts, const Json& history) {
     return request;
 }
 
+namespace {
 // Reuse measured input only while both the request shape and its history prefix match.
 std::string shape(const Options& o) {
     return digest(Json::array({o.model, o.api, o.instructions, request_for(o, Json::array()).at("tools")}).dump());
@@ -124,9 +163,15 @@ Parsed inspect(const Json& response) {
             result.calls.push_back(item);
         }
         if (type == "message" && item.contains("content")) {
+            if (item.value("role", "assistant") == "user") continue;
+            if (item["content"].is_string()) {
+                result.reply += item["content"].get_ref<const std::string&>();
+                continue;
+            }
             for (const auto& part : item["content"]) {
-                if (part.value("type", "") == "refusal") result.refused = true;
-                if (part.value("type", "") == "output_text") result.reply += part.value("text", "");
+                const auto kind = part.value("type", "");
+                if (kind == "refusal") result.refused = true;
+                if (kind == "output_text" || kind == "text") result.reply += part.value("text", "");
             }
         }
     }
@@ -210,7 +255,15 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
     Workspace* workspace = nullptr;
     Checkpoint before;
     const auto initial_turn = meta.value("turn", int64_t{});
-    Meter meter(meta, opts, opts.paper ? started : Clock::now());
+    // One submission is one task. Steering and tool rounds stay in this loop;
+    // follow-ups and queued messages enter submit() again, even after a restart.
+    if (!opts.paper && !opts.control_window) {
+        meta["elapsed_ms"] = 0;
+        meta.erase("round_ms");
+        meta.erase("session_ms"); // Remove legacy session-wide clocks on resume.
+        meta.erase("paused_ms");
+    }
+    Meter meter(meta, opts, started);
     auto update = [&] {
         meter.update(Clock::now());
         meta["updated_ms"] = unix_ms();
@@ -395,11 +448,7 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
             if (emit) emit({{"type", "snapshot"}, {"id",before.id}, {"excluded",workspace->skipped()}});
         }
         timeline.begin("stage_response");
-        for (auto item : response.at("output")) {
-            if (!replayable(item)) continue;
-            if (item.at("type") == "function_call") item.erase("status");
-            store.append(item);
-        }
+        for (auto& item : response_history(opts, response.at("output"))) store.append(std::move(item));
         const auto turn = meta.at("turn").get<int64_t>();
         update();
         if (!parsed.calls.empty()) store.stage();
@@ -458,9 +507,16 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
         store.reconcile();
         timeline.begin("meter");
         update();
-        auto line = meter.line();
+        auto line = meter.close_round();
         if (!opts.control_window) store.append(message("developer", line));
-        if (emit) emit({{"type", "meter"}, {"message", line}, {"turn", turn}, {"usage", response.value("usage", Json{})}});
+        if (emit) {
+            Json event{{"type", "meter"}, {"message", line}, {"turn", turn}, {"usage", response.value("usage", Json{})}};
+            if (!opts.paper && !opts.control_window) {
+                event["round_ms"] = meta.at("round_ms");
+                event["task_ms"] = meta.at("elapsed_ms");
+            }
+            emit(event);
+        }
         timeline.end();
         if (stop.stop_requested()) return finish("interrupted", "Interrupted.");
         if (!incomplete && parsed.calls.empty() && !(attempt < opts.max_turns && steer())) return finish("done", parsed.reply);

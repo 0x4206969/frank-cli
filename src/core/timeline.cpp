@@ -43,7 +43,8 @@ Json Timeline::respond(IProvider& provider, const Json& body, std::stop_token st
         if (type == "retry") {
             end("retry");
             if (emit) emit(event);
-            begin("backoff", {{"attempt", wire}, {"planned_ms", event.at("delay_ms")}, {"http_status", event.value("http_status", 0)}});
+            begin("backoff", {{"attempt", wire}, {"layer",event.value("layer","request")},
+                              {"planned_ms", event.at("delay_ms")}, {"http_status", event.value("http_status", 0)}});
             return;
         }
         if (type == "backoff_end") {

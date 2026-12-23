@@ -16,6 +16,7 @@ struct Options {
     std::string model;
     std::string instructions;
     fs::path session;
+    static constexpr unsigned unlimited_turns = 1'000'000'000; // FreeHand's null max_turns sentinel
     unsigned max_turns = 1000;
     int timeout_s = 120;
     std::optional<Prices> prices;
@@ -39,6 +40,10 @@ void apply_model_prices(Options& opts);
 Json tool_specs(std::string_view user, bool interactive);
 std::string truncate_middle(std::string text, size_t limit, std::string_view path);
 void configure_request(Json& request, const Options& opts);
+Json request_for(const Options& opts, const Json& history);
+// Keep the full provider response for validation. Only its replayable fields
+// belong in the persisted transcript and subsequent stateless calls.
+Json response_history(const Options& opts, const Json& output);
 struct Result {
     std::string status, summary;
     int exit_code() const {
@@ -52,11 +57,14 @@ class Meter {
     const Options& opts_;
     Clock::time_point start_;
     int64_t previous_ms_;
+    int64_t last_round_ms_ = 0;
+    std::string usage_line() const;
 public:
     Meter(Json& meta, const Options& opts, Clock::time_point now);
     void account(const Json& usage, bool summary = false);
     void update(Clock::time_point now);
     std::string line() const;
+    std::string close_round();
     std::string budget_stop() const;
 };
 

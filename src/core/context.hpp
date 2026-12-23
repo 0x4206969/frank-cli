@@ -15,6 +15,7 @@ bool paired_calls(const Json& items);
 std::string save_context(const fs::path& session, const Json& items, std::string_view reason);
 std::vector<std::string> context_history(const fs::path& session);
 Json load_context(const fs::path& session, std::string_view id);
+Json summary_request(const Options& opts, std::string_view content);
 class Timeline;
 void compact_context(ISessionStore& store, const Options& opts, IProvider& provider, std::stop_token stop,
                      Timeline& timeline, bool overflow = false);

@@ -1,4 +1,4 @@
-<img src="assets/frank.svg" align="right" width="162" alt="Frank Reynolds wearing round glasses and a gold chain">
+<img src="assets/frank.svg" align="right" width="162" alt="Frank Reynolds wearing round sunglasses and a gold chain">
 
 # Frank
 
@@ -10,7 +10,7 @@ Frank is an independent C++20 port built on **[Microsoft’s FreeHand research](
 
 The executable runs without Python, Node.js, or WSL.
 
-While the agent works, **Enter** steers its next step and **Ctrl+Enter** queues a new task. See the guide for [interactive controls](docs/guide.md#interactive-controls), [context budgets](docs/guide.md#context-budgets), [editor integration (ACP)](docs/guide.md#editor-integration-acp) and [MCP tools](docs/guide.md#mcp-tools).
+While the agent works, **Enter** steers its next step and **Ctrl+Q** (or **Ctrl+Enter**) queues a new task. Use **Ctrl+R** to search previous prompts and **Ctrl+O** to peek at command output. See the guide for [interactive controls](docs/guide.md#interactive-controls), [context budgets](docs/guide.md#context-budgets), [editor integration (ACP)](docs/guide.md#editor-integration-acp) and [MCP tools](docs/guide.md#mcp-tools).
 
 ## Build and run
 
@@ -32,6 +32,8 @@ The build runs the offline tests. Use `-SkipTests` to build without Node.js or `
 > Commands run as your Windows user, **without a sandbox**. They can change files and access the network. Your provider receives the conversation and tool output. Usage charges may apply.
 
 In the same PowerShell window, switch to a project you trust and run `& $frank`. Type `/login` to sign in with an eligible ChatGPT account or an OpenAI API key. Use `/trust` to approve the project, `/help` to list commands, and `/quit` to exit.
+
+From the source checkout, `./start.ps1 -Project 'D:\Projects\My App'` opens another project and remembers its conversation.
 
 After approving the project, you can also run tasks from PowerShell:
 

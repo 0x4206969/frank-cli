@@ -1,4 +1,5 @@
 #include "core/prompt.hpp"
+#include "core/compaction.hpp"
 #include "core/context.hpp"
 #include "core/agent.hpp"
 #include "win32/files.hpp"
@@ -22,6 +23,24 @@ TEST_CASE("Meter separates cached input and cache writes and limits cumulative s
     REQUIRE(meter.line().find("0.0 min elapsed") != std::string::npos);
 }
 
+TEST_CASE("Round clock counts each interval once within the task") {
+    using namespace std::chrono_literals;
+    Json meta = Json::object();
+    Options options;
+    const auto t = Clock::time_point{};
+    Meter meter(meta, options, t);
+    meter.update(t + 2s);
+    meta["updated_ms"] = 102000;
+    CHECK(meter.close_round().ends_with("+2.0s | 2.0s task | 1970-01-01 00:01:42 UTC"));
+    CHECK(meta.at("round_ms") == 2000);
+    meter.update(t + 3s); // A checkpoint is not a new task or round.
+    meter.update(t + 5500ms);
+    meta["updated_ms"] = 105500;
+    CHECK(meter.close_round().find("+3.5s | 5.5s task") != std::string::npos);
+    CHECK(meta.at("round_ms") == 3500);
+    CHECK(meta.at("elapsed_ms") == 5500);
+}
+
 TEST_CASE("Paper meter matches Freehand status precision without rounding the underlying elapsed time") {
     Json meta = Json::object();
     Options options;
@@ -32,6 +51,7 @@ TEST_CASE("Paper meter matches Freehand status precision without rounding the un
     meter.update(Clock::time_point{} + std::chrono::milliseconds(65132));
     CHECK(meta.at("elapsed_ms") == 65132);
     CHECK(meta.at("elapsed_s") == 65.1);
+    CHECK(meter.close_round() == meter.line());
     CHECK(meter.line() == "[harness] turn 1 | context 1,234,567 tokens | total in 1,234,567 (cached 1,100) out 2,000 | $1.23 | 1.1 min elapsed");
     meta["cost_known"] = false;
     CHECK(meter.line().find(" | 1.1 min elapsed") != std::string::npos);
@@ -442,6 +462,38 @@ TEST_CASE("Prompt substitution leaves placeholder-like directory names intact") 
     CHECK_THROWS_AS(freehand_prompt(session, "unsupported"), std::invalid_argument);
 }
 
+TEST_CASE_METHOD(Harness, "Follow-ups start a new clock without changing prior meters or session usage") {
+    opts.interactive = true;
+    provider.scripted = {response({assistant("first")}), response({assistant("second")})};
+    REQUIRE(run().summary == "first");
+    const auto saved = store->items().back();
+    const auto index = store->items().size() - 1;
+    store->meta()["elapsed_ms"] = 120000;
+    store->meta()["round_ms"] = 120000;
+    store->meta()["paused_ms"] = 60000;
+    store->meta()["session_ms"] = 180000;
+    store->meta()["updated_ms"] = unix_ms() - 60000;
+    SECTION("In the same process") {}
+    SECTION("After reopening a saved session") {
+        store->checkpoint();
+        store.reset();
+        store = open_session(opts.session, {});
+    }
+    REQUIRE(run().summary == "second");
+    const auto& request = provider.seen.at(1);
+    CHECK(request.at("instructions") == opts.instructions);
+    REQUIRE(request.at("input").size() == index + 2);
+    CHECK(request.at("input").back() == message("user", "Task"));
+    CHECK(request.at("input").at(index) == saved);
+    CHECK(store->items().at(index) == saved);
+    CHECK(store->meta().at("round_ms").get<int64_t>() < 60000);
+    CHECK(store->meta().at("elapsed_ms").get<int64_t>() < 60000);
+    CHECK_FALSE(store->meta().contains("paused_ms"));
+    CHECK_FALSE(store->meta().contains("session_ms"));
+    CHECK(store->meta().at("turn") == 2);
+    CHECK(store->meta().at("input_tokens") == 160);
+}
+
 TEST_CASE_METHOD(Harness, "Interactive tool turns use only the saved prompt and never inject progress reminders") {
     opts.interactive = true;
     for (auto id : {"one", "two", "three", "four", "five"}) provider.scripted.push_back(response({call(id)}));
@@ -606,6 +658,10 @@ TEST_CASE_METHOD(Harness, "A rolling summary splits task and history without pub
         REQUIRE(provider.seen.size() == 4);
         auto first = provider.seen.at(1).at("input").dump();
         auto second = provider.seen.at(2).at("input").dump();
+        CHECK(provider.seen.at(1).at("instructions").get<std::string>() == compaction::system_prompt);
+        CHECK(provider.seen.at(2).at("instructions").get<std::string>() == compaction::system_prompt);
+        CHECK(first.find("## Critical Context") != first.npos);
+        CHECK(second.find("Context Needed to Continue") != second.npos);
         CHECK(first.find("previous checkpoint") != first.npos);
         CHECK(first.find("old request") != first.npos);
         CHECK(first.find("current request") == first.npos);
@@ -673,11 +729,23 @@ TEST_CASE_METHOD(Harness,"Context thresholds use the window edge, preserve recen
     store->append(message("user",std::string(12000,'a')));
     store->append(assistant("old"));
     store->checkpoint();
+    SECTION("too little space preserves history without a summary request") {
+        provider.scripted = {response({assistant("without summary")})};
+        CHECK(run().summary == "without summary");
+        REQUIRE(provider.seen.size() == 1);
+        CHECK_FALSE(provider.seen.front().at("tools").empty());
+        CHECK(provider.seen.front().at("input").at(1) == assistant("old"));
+        return;
+    }
+    opts.context.window = 8192;
     SECTION("success") {
         provider.scripted = {response({assistant("prior summary")}),response({assistant("new")})};
         CHECK(run().summary == "new");
         REQUIRE(provider.seen.size() == 2);
         CHECK(provider.seen.front().at("tools").empty());
+        const auto& summary = provider.seen.front();
+        CHECK(summary.at("max_output_tokens") == 8192 - 1024 - compaction::estimate(summary.at("input"))
+                                               - compaction::estimate(summary.at("instructions")));
         CHECK(provider.seen.back().at("input").dump().find("prior summary") != std::string::npos);
         CHECK(provider.seen.back().at("input").dump().find("Task") != std::string::npos);
         CHECK(store->meta().at("summary_requests") == 1);
@@ -688,4 +756,18 @@ TEST_CASE_METHOD(Harness,"Context thresholds use the window edge, preserve recen
         CHECK(shell.executed.empty());
         CHECK(provider.seen.back().at("input").at(1) == assistant("old"));
     }
+}
+
+TEST_CASE("Microsoft summary cap enforces a 256-token minimum and excludes plan output limits") {
+    Options opts;
+    auto body = summary_request(opts,"abc");
+    CHECK(body.at("max_output_tokens") == 16384);
+    opts.context.window = compaction::estimate(body.at("input")) + compaction::estimate(body.at("instructions")) + 1024 + 256;
+    CHECK(summary_request(opts,"abc").at("max_output_tokens") == 256);
+    opts.chatgpt = true;
+    CHECK_FALSE(summary_request(opts,"abc").contains("max_output_tokens"));
+    --opts.context.window;
+    CHECK_THROWS_AS(summary_request(opts,"abc"),std::runtime_error);
+    opts.chatgpt = false;
+    CHECK_THROWS_AS(summary_request(opts,"abc"),std::runtime_error);
 }

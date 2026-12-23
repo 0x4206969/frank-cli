@@ -11,7 +11,7 @@ function Must-Fail([scriptblock]$operation) {
 }
 try {
     Copy-Item -LiteralPath $Exe -Destination "$legacy\fhwin.exe"
-    foreach ($file in 'update.ps1','install.ps1','parallel.ps1','README.md','LICENSE','NOTICE.md') { Copy-Item "$src\$file" $root }
+    foreach ($file in 'update.ps1','start.ps1','install.ps1','parallel.ps1','README.md','LICENSE','NOTICE.md') { Copy-Item "$src\$file" $root }
     $updater = Join-Path $root 'update.ps1'
     # Dot-source in a child scope so fixture paths cannot be replaced by update.ps1's locals.
     & {
@@ -71,4 +71,28 @@ try {
     & "$root\install.ps1" -Destination $dest -Rollback
     if ((Get-Content -Raw "$dest\selected.json" | ConvertFrom-Json).active.id -ne $initial) { throw 'Installer rollback failed.' }
     if ((& "$dest\frank.ps1" --version) -notmatch '^frank ') { throw 'Launcher failed.' }
+
+    # Exercise the source launcher without an interactive terminal or provider.
+    # Substitute a probe for the selected command, using the real offline doctor.
+    Set-Content -LiteralPath $updater -Encoding ascii -Value @'
+if ($args[0] -ne 'Resolve') { throw 'Expected a local build lookup.' }
+Join-Path $PSScriptRoot 'probe.ps1'
+'@
+    Set-Content -LiteralPath "$root\probe.ps1" -Encoding ascii -Value @'
+if ($args[0] -ne '--persistent') { throw 'Missing project persistence.' }
+& $env:TEST_EXE doctor --json
+'@
+    $launcher = Join-Path $root 'start.ps1'
+    $first = [IO.Directory]::CreateDirectory((Join-Path $root 'project one'))
+    $second = [IO.Directory]::CreateDirectory((Join-Path $root 'project [two]'))
+    Push-Location -LiteralPath $first.FullName
+    try {
+        $here = & $launcher | ConvertFrom-Json
+        $there = & $launcher -Project '..\project [two]' | ConvertFrom-Json
+        if ($here.cwd -ne (& $Exe doctor --json | ConvertFrom-Json).cwd -or
+            $there.cwd -eq $here.cwd -or (Split-Path -Leaf $there.cwd) -ne $second.Name -or
+            $there.trusted -or (Get-Location).Path -ne $first.FullName) { throw 'Incorrect project selection.' }
+        Must-Fail { & $launcher -Project 'missing' }
+        Must-Fail { & $launcher -Project $launcher }
+    } finally { Pop-Location }
 } finally { Remove-Item -LiteralPath $root -Force -Recurse }

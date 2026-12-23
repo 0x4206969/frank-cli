@@ -245,6 +245,23 @@ bool repair_context(ISessionStore& store, std::string_view rejection) {
     return changed;
 }
 
+Json summary_request(const Options& opts, std::string_view content) {
+    Json request{{"model",opts.model}, {"store",false}, {"stream",!opts.paper || opts.chatgpt},
+                 {"instructions",compaction::system_prompt}, {"tools",Json::array()},
+                 {"input",Json::array({message("user", content)})}};
+    configure_request(request, opts);
+    // Agent.compact_context reserves 1,024 tokens for framing, then requires
+    // room for at least 256 output tokens. Recompute for each half of a split.
+    int64_t cap = 16384;
+    if (!opts.paper && opts.context.window > 0) {
+        const auto used = compaction::estimate(request.at("input")) + compaction::estimate(request.at("instructions"));
+        cap = std::min(cap, opts.context.window - static_cast<int64_t>(used) - 1024);
+        if (cap < 256) throw std::runtime_error("not enough context space to generate a summary");
+    }
+    if (!opts.chatgpt) request["max_output_tokens"] = cap;
+    return request;
+}
+
 // A control summary is a real provider call in the same trial, never a second clock.
 void compact_context(ISessionStore& store, const Options& opts, IProvider& provider, std::stop_token stop,
                      Timeline& timeline, bool overflow) {
@@ -286,11 +303,7 @@ void compact_context(ISessionStore& store, const Options& opts, IProvider& provi
         timeline.begin("compact_prepare");
         auto content = compaction::prompt(Json(source.begin()+first, source.begin()+last),
                                           project ? opts.api : "responses", previous, split);
-        Json request{{"model",opts.model}, {"store",false}, {"stream",!opts.paper || opts.chatgpt},
-                     {"instructions",compaction::system_prompt}, {"tools",Json::array()},
-                     {"input",Json::array({message("user", content)})}};
-        configure_request(request, opts);
-        if (!opts.chatgpt) request["max_output_tokens"] = 16384;
+        auto request = summary_request(opts, content);
         auto response = timeline.respond(provider, request, stop, {});
         timeline.begin("compact_validate");
         meter.account(response.value("usage", Json{}), true);

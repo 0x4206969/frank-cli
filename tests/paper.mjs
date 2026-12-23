@@ -76,6 +76,7 @@ try {
       assert.equal(first.stream,false);
       assert.equal(first.parallel_tool_calls,true);
       assert.equal(first.prompt_cache_key,undefined);
+      assert.equal(first.headers.session_id,undefined);
     }
     assert.ok(!JSON.stringify(first).includes('do not inject'));
     const firstInput=first.input || first.messages;

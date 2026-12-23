@@ -432,7 +432,11 @@ Config settings(const Args& a, const fs::path& dir, bool resume) {
     if (!valid_thinking(o.thinking)) throw std::invalid_argument("Invalid thinking effort.");
     o.session = dir;
     if (!resume) o.instructions = o.control_window ? std::string(fixed_control_prompt()) : freehand_prompt(dir, api);
-    o.max_turns = integer(values.value("max_turns", Json(1000)), 1'000'000, "max_turns");
+    // Keep explicit budgets, including those from saved sessions. New
+    // interactive sessions follow Microsoft's null default; -p stays capped.
+    if (values.contains("max_turns") && !values.at("max_turns").is_null())
+        o.max_turns = integer(values.at("max_turns"), 1'000'000, "max_turns");
+    else if (o.interactive && !o.paper) o.max_turns = Options::unlimited_turns;
     o.timeout_s = integer(values.value("bash_timeout_s", Json(120)), 86400, "bash_timeout_s");
     if (o.chatgpt && values.contains("max_cost_usd"))
         throw std::runtime_error("Dollar limits require API pricing. Manage plan limits at https://chatgpt.com/settings/usage");
@@ -478,6 +482,7 @@ void create_session(const Config& cfg, const fs::path& cwd, std::string_view tas
     Json config = {{"schema", 1}, {"provider", o.api == "responses" ? "openai-responses" : o.api}, {"model", o.model},
                    {"api_base", cfg.base}, {"api_key_env", cfg.key_env}, {"max_turns", o.max_turns},
                    {"bash_timeout_s", o.timeout_s}, {"thinking", o.thinking}};
+    if (o.max_turns == Options::unlimited_turns) config["max_turns"] = nullptr;
     if (o.paper) {
         config["wire"] = o.api;
         config["paper"] = true;

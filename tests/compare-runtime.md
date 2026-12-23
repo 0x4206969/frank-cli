@@ -33,11 +33,15 @@ Do not infer model quality, server throughput, or normalized paper speed from lo
 
 | Microsoft function | Native implementation | Tested surface |
 |---|---|---|
+| `Responses.body`, `Responses.digest` | `core/agent_loop.cpp` | Six full ordinary API request bodies using only the Microsoft base prompt (interactive/headless × three effort settings); replay of encrypted reasoning, calls, IDs, extra fields, and steered input |
+| `SummaryRequest`, `Responses.body` | `core/context.cpp` | 18 full summary bodies, including constrained and unspecified windows and plan omission of the output cap. The Python fixture supplies the cap using the formula in `Agent.compact_context`; the native suite separately checks the 255/256 boundary. |
 | `agent.tool_specs`, `agent.truncate_middle` | `core/agent_loop.cpp`, `win32/shell.cpp` | Both schemas, UTF-8 limits and file references |
 | `base_model`, `PRICING`, `Agent._rates` | `core/pricing.cpp`, `core/meter.cpp` | 52 built-in models with direct and gateway names; exact boundary and first token above it, including nonstandard thresholds |
 | `Agent.account`, `Agent.status_line` | `core/meter.cpp` | Reported costs, model calls and status formatting with a fixed clock |
 | `compaction.estimate`, `prepare`, `prompt`, `overflow` | `core/compaction.cpp` | Cut, retained items, previous summary, split prompts, tool/result pairing and provider errors |
 | `Agent.compact_context` | `core/context.cpp` | Native session tests for cancellation, rolling summaries, per-part budgets, concurrent edits and refused replacements |
+
+The two Python comparison runners also accept `--revision 1c8c647b2e6f6757be612ef440b10697d881e4f9` for the reviewed follow-up revision. Use a clean checkout at that exact commit for both. Omitting the flag retains the CI pin; other revisions are rejected. The ordinary Responses fixture compares all fields for fixed synthetic inputs: session ID, slash-normalized path, Windows tool user, model, and supplied history. It does not test model routing, project discovery, the plan tool namespace, live network behavior or credentials.
 
 Passing the fixtures does not establish parity for every provider or the entire agent. Windows storage, process management, trust, and UI remain native. See `research/fidelity.md` for intentional differences.
 

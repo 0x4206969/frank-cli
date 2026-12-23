@@ -91,6 +91,11 @@ bool colors() {
 
 std::string theme;
 WORD foreground(Ink ink) {
+    if (theme == "titanium") {
+        if (ink == Ink::heading || ink == Ink::strong) return 14; // bright yellow
+        if (ink == Ink::muted) return 7;    // light gray
+        if (ink == Ink::code) return 10;    // green
+    }
     if (theme == "violet" && ink == Ink::heading) return 13;
     if (theme == "violet" && ink == Ink::accent) return 11;
     if (theme == "contrast" && ink == Ink::muted) return 15;
@@ -116,7 +121,7 @@ void write(std::string text, bool diagnostic = false, Ink ink = Ink::normal) {
         auto handle = GetStdHandle(stream);
         CONSOLE_SCREEN_BUFFER_INFO screen{};
         bool restore = false;
-        if (ink != Ink::normal && colors() && GetConsoleScreenBufferInfo(handle, &screen)) {
+        if ((theme == "titanium" || ink != Ink::normal) && colors() && GetConsoleScreenBufferInfo(handle, &screen)) {
             DWORD mode = 0;
             if (theme == "titanium" && GetConsoleMode(handle,&mode) && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
                 wide.insert(0,titanium_ink(ink));
@@ -295,7 +300,8 @@ bool confirm_trust(const fs::path& home, const fs::path& cwd) {
 }
 
 constexpr auto commands = R"(  /model [ID]           Choose a model; /model default clears the override
-  /thinking [LEVEL]     default, none, minimal, low, medium, high, xhigh
+  /thinking [titles|full|off]  Show provider summaries in the activity line, in full, or not at all
+  /effort [LEVEL]       default, none, minimal, low, medium, high, xhigh (also /thinking LEVEL)
   /persist on|off       Remember this project's session across launches
   /new                  Start fresh without deleting previous sessions
   /prompt [migrate]     Inspect instructions or explicitly adopt the base prompt
@@ -334,7 +340,8 @@ constexpr auto commands = R"(  /model [ID]           Choose a model; /model defa
   /login  /logout  /trust  /status  /help  /quit
   /: search commands by name or purpose   Esc: undo a completion
   Shift+Enter or Ctrl+J: newline   Tab: complete   Esc: close menu or clear draft
-  While working: Enter steers · Ctrl+Enter queues · ↑ takes back · Ctrl+C stops
+  Ctrl+R search prompts · Ctrl+O peek at output · Ctrl+←/→ move by word
+  While working: Enter steers · Ctrl+Q or Ctrl+Enter queues · ↑ takes back · Ctrl+C stops
   Up/Down: move between lines; browse history at the first or last line
 )";
 
@@ -597,11 +604,12 @@ int run(Args& a, std::string& id) {
         prompt.branch = branch;
         prompt.mode = resuming ? "resume" : "";
         if (persistent) prompt.mode += " persist";
+        prompt.turnStart = {};
         prompt.context = 0;
         prompt.usage.clear();
         prompt.followup = store || resuming;
         update_usage();
-        auto task = editor.read(interrupts.token(),style,prompt,advance_queue);
+        auto task = editor.read(interrupts.token(),style,prompt,advance_queue,last_tool);
         advance_queue = false;
         prompt.outcome = "● Ready";
         prompt.failed = false;
@@ -616,6 +624,13 @@ int run(Args& a, std::string& id) {
     std::string runText;
     Ink runInk = Ink::normal;
     bool afterTools = false;
+    // The meter closes one model turn, including all its tools. This state
+    // is display-only, independent of the model-visible meter and transcript.
+    struct TurnDisplay {
+        Clock::time_point started = Clock::now();
+        size_t actions = 0, failed = 0;
+        bool replied = false;
+    } turn;
     auto flush_text = [&] {
         if (runText.empty()) return;
         if (afterTools) {
@@ -651,6 +666,40 @@ int run(Args& a, std::string& id) {
         }
     };
     std::string timing_mode = prefs.value("timing_mode", ui ? "off" : "brief");
+    // Display only provider-supplied public summaries. Never interpret opaque
+    // reasoning items, append display text to the transcript, or change effort.
+    std::string thinking_display = prefs.value("show_thinking","titles");
+    std::string summary_text, summary_title;
+    auto summary_event = [&](const Json& event, bool done) {
+        if (!ui || thinking_display == "off") return;
+        if (!done) summary_text += event.at("text").get_ref<const std::string&>();
+        auto first = summary_text.find_first_not_of(" \r\n\t");
+        if (first != summary_text.npos && summary_title.empty()) {
+            if (summary_text.compare(first,2,"**") == 0) {
+                auto end = summary_text.find("**",first+2);
+                if (end != summary_text.npos) {
+                    summary_title = summary_text.substr(first+2,end-first-2);
+                    summary_text.erase(0,end+2);
+                }
+            }
+            if (done && summary_title.empty()) {
+                auto end = summary_text.find_first_of("\r\n",first);
+                summary_title = excerpt(summary_text.substr(first,end-first),100);
+                summary_text.erase(0,end);
+            }
+            if (!summary_title.empty()) footer.show(prompt,excerpt(summary_title,240),true);
+        }
+        if (!done) return;
+        if (!summary_title.empty() && thinking_display == "full") {
+            footer.hide();
+            write(" ◇ " + summary_title + "\n",true,Ink::muted);
+            std::istringstream lines(summary_text);
+            for (std::string line; std::getline(lines,line);)
+                if (line.find_first_not_of(" \t\r") != line.npos) write(" │ " + line + "\n",true,Ink::muted);
+            footer.show(prompt,"Thinking",true);
+        }
+        summary_text.clear(); summary_title.clear();
+    };
     bool streaming = false, log_warning = false;
     std::string deferred;
     auto flush_timings = [&] {
@@ -680,15 +729,31 @@ int run(Args& a, std::string& id) {
             if (ui && (action == "backoff" || action == "prepare")) footer.show(prompt,"Thinking",true);
             return;
         }
-        if (kind != "text" && kind != "tool_output") {
+        if (kind == "reasoning_summary_end") { summary_event(event,true); return; }
+        if (kind == "retry") { summary_text.clear(); summary_title.clear(); }
+        if (kind != "text" && kind != "tool_output" && kind != "reasoning_summary") {
             auto record = event;
             record["time_ms"] = unix_ms();
             append_log(info.dir / "log/journal.jsonl", record);
         }
-        if (kind == "tool_output" && !a.json) return;
-        // Metadata-only events do not need a blank frame between activity
-        // and the editor. Keep the dock visible during finalization, too.
-        if (ui && kind == "meter") { update_usage(); return; }
+        if (kind == "reasoning") return; // Completed part is journal-only; deltas already rendered.
+        if (ui && kind == "reasoning_summary") { summary_event(event,false); return; }
+        if (kind == "tool_output" && !a.json) {
+            if (ui) footer.tool_output(event.at("text").get_ref<const std::string&>());
+            return;
+        }
+        if (ui && kind == "meter") {
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-turn.started);
+            auto round = std::chrono::milliseconds(event.value("round_ms",elapsed.count()));
+            update_usage();
+            footer.hide();
+            style.turn(event.at("turn").get<int64_t>(),turn.actions,turn.failed,turn.replied,round,
+                       std::chrono::milliseconds(event.value("task_ms",round.count())));
+            turn = {};
+            prompt.turnStart = turn.started;
+            footer.show(prompt,"Thinking",true);
+            return;
+        }
         if (ui && (kind == "workspace" || kind == "session")) return;
         if (ui && kind != "text" && kind != "tool_start") footer.hide();
         if (a.json) write(encoded(event));
@@ -717,6 +782,8 @@ int run(Args& a, std::string& id) {
         } else if (kind == "tool_end" && a.interactive) {
             last_tool = event.at("result").get<std::string>();
             if (ui) {
+                ++turn.actions;
+                if (event.value("failed",false)) ++turn.failed;
                 style.operation(operation,last_tool);
                 afterTools = true;
                 operation.clear();
@@ -728,11 +795,17 @@ int run(Args& a, std::string& id) {
                 auto exit = pos == last_tool.npos ? "[no exit status]" : last_tool.substr(pos);
                 write("  " + exit + "  /tools last\n", true, exit.starts_with("[exit 0,") ? Ink::muted : Ink::warning);
             }
-        } else if (kind == "retry") write("Retrying provider request…\n", true, Ink::warning);
+        } else if (kind == "retry") {
+            if (event.contains("reason"))
+                write(std::format("{} Retrying {} {}/{} in {} ms…\n",event.at("reason").get<std::string>(),
+                     event.at("layer").get<std::string>(),event.at("attempt").get<unsigned>(),
+                     event.at("max_retries").get<unsigned>(),event.at("delay_ms").get<unsigned>()),true,Ink::warning);
+            else write("Retrying provider request…\n", true, Ink::warning);
+        }
         else if (event.contains("message")) write(event.at("message").get<std::string>() + "\n", true,
             kind == "meter" ? Ink::muted : Ink::warning);
         if (ui && store && kind != "session" && kind != "context_edit") {
-            if (kind == "tool_start") footer.show(prompt,"Running · " + operation,true);
+            if (kind == "tool_start") footer.show(prompt,"Running · " + operation,true,true);
             else if (kind == "text") footer.show(prompt,"Writing");
             else footer.show(prompt,kind == "retry" ? "Retry wait" : "Thinking",true);
         }
@@ -1047,7 +1120,18 @@ int run(Args& a, std::string& id) {
                     write(std::string("Project persistence: ") + (persistent ? "on" : "off") + " (/persist on|off)\n", true);
                     continue;
                 }
-                if (cmd == "/thinking") {
+                if (cmd == "/thinking" && !valid_thinking(arg)) {
+                    if (arg.empty()) arg = choose({"titles", "full", "off"}, "Reasoning summaries");
+                    if (arg.empty()) continue;
+                    if (arg != "titles" && arg != "full" && arg != "off")
+                        throw std::invalid_argument("Use /thinking titles, full or off; /effort sets reasoning effort.");
+                    prefs["show_thinking"] = arg;
+                    save_preferences(a, cwd, prefs);
+                    thinking_display = arg;
+                    write("Reasoning summaries: " + arg + "\n",true,Ink::accent);
+                    continue;
+                }
+                if (cmd == "/effort" || cmd == "/thinking") {
                     if (arg.empty()) arg = choose({"default", "none", "minimal", "low", "medium", "high", "xhigh"}, "Thinking effort");
                     if (arg.empty()) continue;
                     if (!valid_thinking(arg)) throw std::invalid_argument("Invalid thinking effort. See /help.");
@@ -1124,13 +1208,16 @@ int run(Args& a, std::string& id) {
             std::function<Workspace&()> open_workspace;
             if (!cfg.opts.paper && !a.no_snapshots)
                 open_workspace = [&]() -> Workspace& { return workspace.emplace(a.home, cwd, id); };
+            turn = {};
             if (ui) {
+                prompt.turnStart = turn.started;
                 prompt.model = cfg.opts.model;
                 prompt.effort = cfg.opts.thinking;
                 update_usage();
                 footer.show(prompt,"Thinking",true);
             }
             operation.clear();
+            summary_text.clear(); summary_title.clear();
             afterTools = false;
             auto started = std::chrono::steady_clock::now();
             Result result;
@@ -1138,6 +1225,7 @@ int run(Args& a, std::string& id) {
                 if (ui) cfg.opts.take_steering = [&] { return editor.take_steering(footer); };
                 result = submit(cfg.opts, a.task, *store, *provider, *shell, interrupts.token(), emit,
                     [&](std::string_view text) {
+                        turn.replied = !text.empty();
                         if (live) reply.finish(text);
                         flush_text();
                         if (!deferred.empty()) footer.hide();

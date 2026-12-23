@@ -1,7 +1,16 @@
 #include "cli/terminal.hpp"
+#include "cli/console.hpp"
 #include <catch2/catch_test_macros.hpp>
 
 using namespace fh::cli;
+
+TEST_CASE("Titanium gives replies a fixed gray foreground rather than the shell color") {
+    auto ink = [](Ink role) { return std::wstring_view(titanium_ink(role)); };
+    REQUIRE(ink(Ink::normal) == L"\033[38;2;226;223;217m");
+    REQUIRE(ink(Ink::heading) == L"\033[38;2;255;207;94m");
+    REQUIRE(ink(Ink::strong) == ink(Ink::heading));
+    REQUIRE(ink(Ink::code) == L"\033[38;2;122;204;164m");
+}
 
 TEST_CASE("Live replies render before the newline and reconcile the final response") {
     std::string out;

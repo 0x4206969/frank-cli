@@ -18,6 +18,10 @@ std::string grouped(int64_t n) {
     for (size_t i = value.size(); i > 3; i -= 3) value.insert(i - 3, 1, ',');
     return value;
 }
+std::string clock_stamp(int64_t epoch_ms) {
+    using namespace std::chrono;
+    return std::format("{:%F %T} UTC", sys_seconds{seconds{epoch_ms / 1000}});
+}
 } // namespace
 
 Meter::Meter(Json& meta, const Options& opts, Clock::time_point now)
@@ -77,15 +81,28 @@ void Meter::account(const Json& usage, bool summary) {
     if (!meta_.contains("cost_known")) meta_["cost_known"] = true;
 }
 
-std::string Meter::line() const {
+std::string Meter::usage_line() const {
     std::ostringstream s;
-    // Agent.status_line is the model-visible note in both interactive and headless turns.
     s << "[harness] turn " << count(meta_, "turn") << " | context " << grouped(count(meta_, "last_context_tokens"))
       << " tokens | total in " << grouped(count(meta_, "input_tokens")) << " (cached " << grouped(count(meta_, "cached_tokens"))
       << ") out " << grouped(count(meta_, "output_tokens")) << std::fixed;
     if (meta_.value("cost_known", false)) s << " | $" << std::setprecision(2) << meta_.value("cost_usd", 0.0);
-    s << " | " << std::setprecision(1) << static_cast<double>(count(meta_, "elapsed_ms")) / 60000 << " min elapsed";
     return s.str();
+}
+
+std::string Meter::line() const {
+    // Preserve the upstream status format for paper and control runs.
+    return std::format("{} | {:.1f} min elapsed", usage_line(), count(meta_, "elapsed_ms") / 60000.0);
+}
+
+std::string Meter::close_round() {
+    if (opts_.paper || opts_.control_window) return line();
+    const auto task = count(meta_, "elapsed_ms");
+    const auto delta = task - last_round_ms_;
+    last_round_ms_ = task;
+    meta_["round_ms"] = delta;
+    return std::format("{} | +{:.1f}s | {:.1f}s task | {}", usage_line(),
+        delta / 1000.0, task / 1000.0, clock_stamp(count(meta_, "updated_ms")));
 }
 
 std::string Meter::budget_stop() const {

@@ -67,9 +67,19 @@ Use `-p -` to read UTF-8 input from stdin. In PowerShell 7, for example, run `Ge
 
 ### Interactive controls
 
-Run `frank` in Windows Terminal and type `/help`. The two-line welcome shows your project and sign-in method without printing your account email. Use `/status` for account details. The borderless prompt shows status and shortcuts above your draft. The bottom row stays in place while you edit, run tools, or receive a streamed reply. It shows the model, thinking effort, project, branch and usage as space permits. Activity appears immediately above it while a task runs. Context, token counts, and estimated API cost or plan status update when the provider returns usage.
+Run `frank` in Windows Terminal and type `/help`. The welcome panel centers Frank's portrait and wordmark above a quick tip. Narrow windows use a compact title, and short windows switch to a two-line header. The panel shows your project and sign-in method without printing your account email. Use `/status` for account details. The borderless prompt shows status and shortcuts above your draft. The bottom row stays in place while you edit, run tools, or receive a streamed reply. It shows the model, thinking effort, project, branch and usage as space permits. Activity appears immediately above it while a task runs. The timer keeps counting through thinking, writing and running commands, then resets for the next turn. Each completed turn leaves a row below its reply or command descriptions with the turn number, action and failure counts when applicable, and total elapsed time including model and tool time. The final “Done in” time covers the whole task. These rows appear only in the terminal. Context, token counts, and estimated API cost or plan status update when the provider returns usage.
 
-**While Frank works:** Type or paste a follow-up at any time during a model request or Bash command. The bottom row previews your draft (`│` marks the caret, `↵` marks a newline). Press **Enter** to steer: the correction goes to the next model request, after any in-flight response and its commands finish. It does not interrupt a running command. Press **Ctrl+Enter** for a separate task, run in submission order after the active task succeeds. Your terminal must send a distinct Ctrl+Enter event. The activity row counts both kinds. Press **Up** on an empty draft to withdraw the latest pending message and edit it. Shift+Enter inserts a newline; Esc clears only the draft. Slash commands stay in the draft until you press Enter at the idle prompt.
+**While Frank works:** Type or paste a follow-up at any time during a model request or Bash command. The bottom row previews your draft (`│` marks the caret, `↵` marks a newline). Press **Enter** to steer: the correction goes to the next model request, after any in-flight response and its commands finish. It does not interrupt a running command. Press **Ctrl+Q** or **Ctrl+Enter** for a separate task, run in submission order after the active task succeeds. Prefer Ctrl+Q if Windows Terminal intercepts Ctrl+Enter or sends it as plain Enter. The activity row counts both kinds. Press **Up** on an empty draft to withdraw the latest pending message and edit it. Shift+Enter inserts a newline; Esc clears only the draft. Slash commands stay in the draft until you press Enter at the idle prompt.
+
+**Keyboard shortcuts in PowerShell and Windows Terminal:** Frank handles these keys directly while its editor is active. No profile edits are needed.
+
+| Shortcut | What it does |
+| --- | --- |
+| **Ctrl+R** at the prompt | Search up to 100 recent prompts in this session, newest first. Type to filter, use ↑/↓ or Ctrl+R to cycle, then Enter to put the full match in the editor **without sending**. Esc restores your draft and caret. |
+| **Ctrl+O** while a command runs | Peek at up to three recent lines from the live preview (first 40,000 bytes). Press again to hide. The panel closes automatically when the command ends. |
+| **Ctrl+O** at the prompt | Peek at the last command result, up to five lines. Ctrl+O or Esc closes the panel. Use `/tools last` for more. Command output may contain sensitive text. |
+| **Ctrl+← / Ctrl+→** | Move by whitespace-separated words in the editor or a live draft. |
+| **Ctrl+Backspace / Ctrl+Delete** | Delete the previous or next word. Ctrl+W also deletes the previous word if your terminal forwards it. |
 
 **Stop a turn:** Ctrl+C or Ctrl+Break cancels the active request or command and returns to the same conversation. If a turn stops or fails, unsent prompts and any unfinished draft return to the editor as separate drafts for review instead of sending automatically. It does not undo changes already made; check `/diff` before continuing. In one-shot mode (`-p`), cancellation exits with code 130.
 
@@ -83,19 +93,20 @@ Run `frank` in Windows Terminal and type `/help`. The two-line welcome shows you
 | `/runtime` | Show the profile, prompt match, tool and transcript format, first-message prefix, summaries, meter and snapshots. No provider request. |
 | `/prompt migrate` | After `yes`, back up this session’s prompt under `.state/prompt-<id>.md` and adopt the current base for subsequent calls. No transcript conversion, new model, replay or history deletion. Backups are private; to revert, close the session and copy the backup over its `prompt.md`. |
 | `/model` | Select by number or type a Responses model ID. ChatGPT lists visible models from the service. API/custom endpoints accept the model ID you supply. `/model default` removes the project override. Changing model starts a new session, keeping the old one resumable. |
-| `/thinking` | Pick `default`, `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `/thinking high` changes the next request without resetting history. New sessions use `high` unless configured. `default` omits `reasoning.effort` and the optional summary request. Support varies by model and provider. |
+| `/thinking [titles\|full\|off]` | Choose how to display public provider summaries. `titles` (default) shows a temporary activity title; `full` also prints the summary in the console; `off` hides it. Saved by project. This does not change reasoning effort, request a different summary or insert text into later requests. The session journal records completed public summary parts (up to 20,000 characters each) only after a successful stream, independent of display mode. |
+| `/effort` or `/thinking LEVEL` | Pick `default`, `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `/thinking high` changes the next request without resetting history. New sessions use `high` unless configured. `default` falls back to `medium` for standard interactive and headless Responses requests. In paper mode it omits the effort field. Support varies by model and provider. |
 | `/persist on` | Pin this project’s interactive conversation, starting with the current session or the next one you open. The next interactive launch resumes it on your first task. `/persist off` stops automatic resume; `/persist` shows the setting. |
 | `/new` | Start fresh on the next task. Does not delete saved history. |
 | `/tools` | Toggle result previews. `/tools on` expands completed command results, `/tools off` collapses them, `/tools last` displays the latest preview. Output can include sensitive data. |
 | `/status` | Show sign-in and current session settings. |
 
-Standard interactive and `-p` sessions use the same Microsoft FreeHand base prompt. The CLI resolves the transcript path and image format without appending interactive instructions or sending progress reminders. `/prompt` displays the instructions sent to the model. Existing custom prompts are preserved.
+Standard interactive and `-p` sessions use the exact Microsoft FreeHand base prompt. Only the transcript path and provider image label are substituted. `/prompt` shows the instructions sent to the model. The client never adds interactive instructions or progress reminders. `/thinking` controls local display only.
 
 The CLI and ACP send your text without adding a working directory, instruction files or MCP notices by default. `--no-project-context` remains accepted for compatibility. In the CLI, explicitly pass `--project-context` to prefix the first message with the working directory and personal `AGENTS.md` from the data folder if present. In trusted directories this also includes instructions from the nearest Git root down to the working directory (outside Git, only the working directory). Each directory contributes `AGENTS.md` or, if absent, `CLAUDE.md` (160 KB combined limit). Review these files before opting in.
 
 A new branch gets the current base prompt with its own path; resuming an existing session keeps its saved prompt.
 
-Standard Responses requests send an opaque session ID as `prompt_cache_key` and enable parallel tool-call proposals (commands still run sequentially). Interactive reasoning requests ask for `summary: auto` except with `default` or `none`. `--paper` omits both cache key and summary. No new tools or prompt instructions are involved.
+Standard Responses requests send an opaque session ID as `prompt_cache_key` and the same ID in UUID format as the `session_id` header and enable parallel tool-call proposals (commands still run sequentially). Interactive Responses requests ask for `summary: auto`; the provider decides how much to return. `--paper` omits both cache key and summary.
 
 Interactive model and effort choices are saved per working directory under `projects.json` in the private data folder. Persistence is opt-in and does not change trust or automatically execute tasks. The pinned session must be closed in other windows and still match the provider and login. Use `/new` if the pin is unavailable. `--persistent` enables pinning; `--new` skips the pin; `-c` and `--resume` explicitly select a session. `-p` does not use interactive preferences or change the pin. Set `--model NAME` and `--thinking LEVEL` for command-line overrides, or `model` and `thinking` in `settings.json` for defaults.
 
@@ -105,9 +116,33 @@ In a Windows console, interactive sessions and `-p` display model text as it arr
 
 Set `$env:NO_COLOR = '1'` or `$env:TERM = 'dumb'` to stream raw Markdown without styling. Use `Remove-Item Env:NO_COLOR` to re-enable color. Redirected stdout still receives only the final plain Markdown answer; use `--json -p` for a stream of machine-readable events.
 
+### Run the native command from any project
+
+If you have a personal directory on PATH (for example, `$HOME\.local\bin`), you can copy a tested source build there. From the source checkout, after building:
+
+```powershell
+$exe = & .\update.ps1 Resolve
+[IO.File]::Copy($exe, "$HOME\.local\bin\frank.exe", $false)  # refuses to overwrite
+Set-Location 'D:\Projects\My App'
+frank doctor       # confirm the project and trust setting offline
+frank              # start in this directory
+frank performance  # inspect the most recent session after exiting
+```
+
+This standalone copy stays at the same build until you replace it. To follow the source checkout's selected build automatically, use `start.ps1` instead.
+
 ### Automatic handoff and exchange history
 
-Run `./start.ps1` in the project directory. It uses the verified local selection, builds if missing and starts `frank --persistent`. `./start.ps1 -Rebuild` builds and tests a new, separate copy first. For a one-time migration, `./start.ps1 -Resume FULL_SESSION_ID` waits for the previous writer to exit, then selects and pins that session. Ordinary starts need no ID. Running the executable directly respects `/persist off`.
+From the source checkout, use `-Project` to work in another folder without changing the calling shell's location:
+
+```powershell
+.\start.ps1 -Project 'D:\Projects\My App'
+.\start.ps1 -Project ..\another-project
+```
+
+Without `-Project`, the launcher uses the current directory. Paths are literal and relative to the calling directory. Each directory has its own trust setting, session history and pinned conversation. Use `/performance` after a task to inspect its session timings.
+
+The launcher uses the verified local selection, builds if missing and starts `frank --persistent`. `./start.ps1 -Rebuild` builds and tests a new, separate copy first. For a one-time migration, `./start.ps1 -Resume FULL_SESSION_ID` waits for the previous writer to exit, then selects and pins that session. Ordinary starts need no ID. Running the executable directly respects `/persist off`.
 
 - `/restart` starts a successor console with the same project and session. `/restart D:\path\to\frank.exe` switches to a new trusted build after confirmation. The old host releases its lock; background shell jobs do not transfer. One-time execution consent is not carried over.
 - `/sessions` lists this project's session IDs. `/resume PREFIX` selects a session; `/new` starts fresh. Provider, project and login checks still apply before submitting a task.
@@ -148,7 +183,7 @@ Search results stay local. The host does not insert notes or other conversations
 
 ### Console browser
 
-`/browse` opens the conversation in a temporary full-screen Windows console buffer. `/browse sessions` selects a project session; `/browse diff` selects a changed file and shows changed lines; `/browse tools` inspects the last tool result. Type to filter, use arrows, Page Up/Down, Home/End or the mouse wheel, Left/Right for long lines, Enter to select, Esc to return. `/model`, `/thinking` and `/theme` use the same picker. `/model NAME` still accepts custom IDs. The default palette is `titanium`, with warm gold prompt markers, a muted activity log, and terminal-native body text, adapted from [Tern’s bundled Oh My Pi colors](https://github.com/stencil-hq/tern/blob/5803524438263d8d76024bfbcf373c4b27eaf4f1/app/tern/themes/omp.json). Switch with `/theme titanium` (also `/theme default`), `/theme violet` or `/theme contrast`. Ctrl+V or Shift+Insert inserts clipboard text into the draft. Multiline pastes stay together for review; press Enter separately to send. The editor also recognizes bracketed pastes and bursts of pasted lines from terminals that intercept Ctrl+V. The normal live transcript still uses native console scrollback and the existing line editor.
+`/browse` opens the conversation in a temporary full-screen Windows console buffer. `/browse sessions` selects a project session; `/browse diff` selects a changed file and shows changed lines; `/browse tools` inspects the last tool result. Type to filter, use arrows, Page Up/Down, Home/End or the mouse wheel, Left/Right for long lines, Enter to select, Esc to return. `/model`, `/thinking` and `/theme` use the same picker. `/model NAME` still accepts custom IDs. The default palette is `titanium`, with warm light-gray replies and input, yellow headings and emphasis, muted gray secondary text, and green code and success indicators, adapted from [Tern’s bundled Oh My Pi colors](https://github.com/stencil-hq/tern/blob/5803524438263d8d76024bfbcf373c4b27eaf4f1/app/tern/themes/omp.json). Switch with `/theme titanium` (also `/theme default`), `/theme violet` or `/theme contrast`. Ctrl+V or Shift+Insert inserts clipboard text into the draft. Multiline pastes stay together for review; press Enter separately to send. The editor also recognizes bracketed pastes and bursts of pasted lines from terminals that intercept Ctrl+V. The normal live transcript still uses native console scrollback and the existing line editor.
 
 ### Parallel workers (explicit host execution)
 
@@ -181,7 +216,7 @@ Verify the downloaded ZIP against a trusted checksum before extracting. Run `./i
 | `/context` or `/context stats` | Last measured provider input tokens, counts and compact JSON bytes by category, edit and pairing status. For a proposed local trim, see the complete items and JSON bytes before the first change (`trim_prefix_items`, `trim_prefix_bytes`). An early change may reduce prefix reuse. These are **not** cache-hit estimates or per-category token counts. The last measurement may predate edits, and includes provider framing, instructions and tools. |
 | `/context preview` | Show eligible tool result indices and sizes without changing anything. Indices start at zero. |
 | `/context trim` | No network request. Preserve the newest eight tool outputs plus all messages and calls. Shorten older text results of at least 2 KiB to a marked UTF-8-safe head and tail, at most 320 bytes each. The originals stay in the pre-trim snapshot. |
-| `/context compact` | After confirmation, ask the selected provider to summarize the older prefix. May incur charges. The latest two user requests and their following items stay intact. Requires at least one older request. The summary input contains earlier text, calls and results, but no provider reasoning records or active tools. Summary requests count toward usage and are timed. |
+| `/context compact` | After confirmation, ask the selected provider to summarize the older prefix. May incur charges. The latest two user requests and their following items stay intact. Requires at least one older request. The summary input contains earlier text, calls and results, but no provider reasoning records or active tools. Summary requests count toward usage and are timed. They use Microsoft’s structured checkpoint instructions, with a separate template when splitting a task. For standard sessions with a known window, each part reserves 1,024 tokens beyond the estimated input and instructions. The output cap is the remaining space or 16,384 tokens, whichever is smaller. If fewer than 256 tokens remain, the part is not sent and the original history is preserved. Plan requests omit the explicit output cap. |
 | `/context edit` | Open `transcript.json` in Windows Notepad. Save changes and press Enter in the CLI. Keep call and result IDs paired. |
 | `/context snapshot` and `/context history` | Save an explicit checkpoint or list the saved IDs, newest first. The action in the ID names what the snapshot **precedes**. |
 | `/context recall ID N` | Restore just the result at index N in the pre-trim snapshot ID. Only a matching shortened result can be replaced. No shell is launched. |
@@ -194,6 +229,12 @@ Edits are backed up in `.state/context/ID.json` in the private session. A comman
 Design references: [Microsoft FreeHand's editable transcript](https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/agent.py), [optional compactor](https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/compaction.py), and the [Freehand paper, Table 8 and ablations](https://arxiv.org/html/2612.02442v1). The paper reports different editing frequencies across tasks, not a universal threshold. This port therefore preserves the model's native edit interface by default. Local search and manual text trimming are Windows-host additions. A known context window can trigger a paid fallback summary before overflow (see [context budgets](#context-budgets)). **Emergency recovery can incur a charge**: if the provider actually rejects an overlong request, the host may make one or two tool-free requests before retrying. The pinned upstream algorithm targets ~20,000 recent tokens, keeps complete tool groups, rolls previous summaries into the older history and separately summarizes the beginning of a split task. It rechecks spending before each request and archives the original in `/context history`. A second overflow stops without repeating the summary. It skips recovery if no safe cut exists or there is no turn left to retry. The fixed-window research control stays separate.
 
 A provider rejection specifically identifying incompatible image or reasoning history can trigger one archived repair and retry. Configuration, access and content-policy errors do not trigger this repair. A failed provider retry restores the previous history, without re-running earlier commands.
+
+### Provider retries
+
+If a Responses stream ends early or reports a recoverable failure before assistant text arrives, Frank retries the same request up to five times. Each attempt starts with an empty response buffer. Commands proposed by an unsuccessful attempt are discarded; commands from earlier completed turns are not run again. A repeated request can still incur provider charges. The console shows the retry category, attempt, limit and delay. Press Ctrl+C to cancel, including during a wait.
+
+HTTP server errors have a separate allowance of four retries per stream. Connection failures before a response have a two-retry limit per call. Server delays over 30 seconds, invalid credentials, quota failures, refusals and partial assistant text stop automatic replay. For a partial reply, inspect the output before continuing. Use `/timeline` to inspect retry waits; raw provider diagnostics are not printed because they can echo private request contents.
 
 ### Workspace recovery
 
@@ -278,6 +319,10 @@ For end-to-end testing from source, see [paired runtime comparisons and coding t
 
 ### Action timings
 
+Each submitted task starts its own timer, including follow-ups, queued tasks, and the first task after a restart. Time spent waiting for the next task does not count. Tool calls, retries, and steering while a task is running stay on the same timer.
+
+Each turn shows the round duration and the **task total** when space permits. The existing `[harness]` meter also shows the current UTC date and time. In `--json` output, `round_ms` measures the latest round and `task_ms` is the sum of this task’s rounds in milliseconds. Turn numbers, token usage, and costs still span the session. Paper and fixed-control runs keep their original meters.
+
 `frank` records a separate timeline for each submitted task, including follow-ups in the same session. Use these commands at the interactive prompt:
 
 | Command | Result |
@@ -286,7 +331,7 @@ For end-to-end testing from source, see [paired runtime comparisons and coding t
 | `/timeline all` | Replay the whole session, with a UTC heading for each submission. |
 | `/timeline live` | Print every action as it finishes, including checkpoints and output saves. |
 | `/timeline brief` | Show provider attempts, retry waits, Bash calls and a summary (default outside the interactive editor). |
-| `/timeline off` | Hide detailed timings; keep the compact tool rows and elapsed time (interactive default). Timings are still recorded. |
+| `/timeline off` | Hide detailed timings; keep the compact tool rows and turn totals (interactive default). Timings are still recorded. |
 
 While an answer is streaming, the CLI holds timing lines until the response ends so that they don't break up the text. The busy indicator also shows time spent in the current activity. For `-p`, timing lines go to stderr. `--json` includes `timing` and `timing_summary` events before the final `result`. You can inspect a session offline without submitting another task:
 
@@ -355,7 +400,7 @@ The default `enabled: false` disables the early threshold, **not** the fallback 
 
 The default data folder is `%LOCALAPPDATA%\FrankCLI`. If it does not exist and a `FreeHandCpp` directory is already present, Frank uses that directory in place, including its existing sign-in, project trust and sessions. `--home` takes priority over `FRANK_HOME`, then legacy `FHWIN_HOME`. Both `.frankignore` and `.fhwinignore` are honored for snapshots. Use `FRANK_HOME` or `--home` to choose a dedicated, private, absolute path on a local fixed drive. New data folders receive a user and SYSTEM access list. Existing folder permissions are preserved. Keep this folder outside your projects.
 
-An optional `settings.json` in the data folder supplies defaults. An example configuration is shown below.
+New standard interactive sessions have no default turn cap. Standard `-p` and paper sessions default to 1,000 turns. A saved numeric limit, `--max-turns`, or a configured limit still applies. The following optional `settings.json` example sets an explicit cap.
 
 ```json
 {

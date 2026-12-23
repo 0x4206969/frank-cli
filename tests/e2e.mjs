@@ -1,5 +1,6 @@
 // Real CLI, real Git Bash, synthetic Responses service. No external API or credentials.
 import {expectedPrompt} from './prompt.mjs';
+import {createHash} from 'node:crypto';
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
@@ -30,10 +31,17 @@ const service = http.createServer(async (req, res) => {
     assert.ok(!raw.includes(key));
     const data = JSON.parse(raw);
     assert.equal(data.store, false);
-    if (data.instructions.startsWith("You are a context summarization assistant.")) {
+    assert.match(data.prompt_cache_key,/^[a-f0-9]{32}$/);
+    assert.equal(req.headers.session_id,data.prompt_cache_key.replace(
+      /^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5"));
+    if (data.tools.length === 0) {
       assert.deepEqual(data.tools, []);
+      // Microsoft runtime/compaction.py SYSTEM, never the main interactive instructions.
+      assert.equal(createHash('sha256').update(data.instructions).digest('hex'),
+        'c37b545b3a3af957cccc694ee5195b5f3b8e9fbeaabe2ef1edc42ca9a975c5dc');
       assert.equal(data.max_output_tokens, 16384);
-      assert.match(data.input[0].content[0].text, /^<conversation>\n/);
+      assert.match(data.input[0].content[0].text, /^<conversation>\n[\s\S]*\n<\/conversation>\n\n/);
+      assert.match(data.input[0].content[0].text, /Produce a concise checkpoint|Summarize the beginning of this user task/);
     } else {
       assert.deepEqual(data.tools.map(t => t.name), ["bash"]);
       assert.ok(!data.tools[0].strict);
@@ -86,6 +94,14 @@ function answer(...items) {
   queue.push(async (_, res) => {
     res.writeHead(200, {"Content-Type": "text/event-stream"});
     const frames = items.map((item, output_index) => sse({type: "response.output_item.done", item, output_index}));
+    if (items[0]?.call_id === "preview_fail") {
+      // Replay one indexed command and stream a public summary in pieces.
+      frames.splice(1,0,frames[0]);
+      frames.unshift(sse({type:"response.reasoning_summary_part.added"}),
+        sse({type:"response.reasoning_summary_text.delta",delta:"**Fixture"}),
+        sse({type:"response.reasoning_summary_text.delta",delta:" title**\n\nFixture detail"}),
+        sse({type:"response.reasoning_summary_part.done"}));
+    }
     if (items[0]?.type === "message")
       frames.unshift(sse({type: "response.output_text.delta", delta: items[0].content[0].text}));
     frames.push(sse({type: "response.completed", response: {status: "completed", usage}}));
@@ -113,6 +129,11 @@ try {
   fs.writeFileSync(path.join(project, "AGENTS.md"), "PRIVATE_PROJECT_INSTRUCTIONS");
   answer(reply("OLD_MARKER"));
   const seed = lines((await run([...flags, "--json", "-p", "seed"])).stdout);
+  const firstMeter = seed.find(e => e.type === "meter");
+  assert.ok(Number.isInteger(firstMeter.round_ms) && firstMeter.round_ms >= 0);
+  assert.equal(firstMeter.task_ms, firstMeter.round_ms);
+  assert.equal(firstMeter.session_ms, undefined);
+  assert.match(firstMeter.message, /s task \| \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/);
   assert.ok(!seed.some(e => ["snapshot", "workspace"].includes(e.type) || e.action?.startsWith("workspace_")));
   assert.ok(!fs.existsSync(path.join(home,"workspaces")), "text alone must not open the project snapshot store");
   const dir = lastSession();
@@ -157,6 +178,10 @@ try {
   answer(reply("one line Ω"));
   const again = await run([...flags, "--resume", id.slice(0, 10), "--json", "-p", "Read the count"]);
   const events = lines(again.stdout);
+  const rounds = events.filter(e => e.type === "meter");
+  assert.equal(rounds.length, 2);
+  assert.equal(rounds[0].task_ms, rounds[0].round_ms);
+  assert.equal(rounds[1].task_ms, rounds[0].round_ms + rounds[1].round_ms);
   assert.equal(events.at(-1).summary, "one line Ω");
   assert.equal(events.filter(e => e.type === "result").length, 1);
   assert.deepEqual(events.filter(e => e.type === "tool_start").map(e => e.call_id), ["call_2", "call_3"]);
@@ -255,14 +280,18 @@ try {
   // A dropped stream must not run even a completely delivered function_call.
   queue.push((_, res) => {
     res.writeHead(200, {"Content-Type": "text/event-stream"});
-    res.end(sse({type: "response.output_item.done", output_index: 0,
-      item: call("lost", "touch must-not-exist")}));
+    res.end(sse({type:"response.reasoning_summary_text.delta",delta:"INTERRUPTED_PREVIEW"}) +
+      sse({type:"response.reasoning_summary_part.done"}) +
+      sse({type: "response.output_item.done", output_index: 0, item: call("lost", "touch must-not-exist")}));
   });
-  const dropped = await run([...flags, "-c", "-p", "simulate drop"], 1);
-  assert.equal(dropped.stdout, "");
+  answer(reply("Recovered after EOF"));
+  const dropped = await run([...flags, "-c", "-p", "simulate drop"]);
+  assert.equal(dropped.stdout, "Recovered after EOF\n");
+  assert.deepEqual(requests.at(-2),requests.at(-1));
+  assert.ok(!read(path.join(dir,"log/journal.jsonl")).includes("INTERRUPTED_PREVIEW"));
   const failureTrace = lines(read(path.join(dir, "log/timeline.jsonl")));
-  assert.equal(failureTrace.at(-1).status, "error");
-  assert.equal(failureTrace.filter(e => e.action === "provider").at(-1).status, "error");
+  assert.equal(failureTrace.at(-1).status, "done");
+  assert.deepEqual(failureTrace.filter(e => e.action === "provider").slice(-2).map(e=>e.status),["retry","ok"]);
   assert.equal(fs.existsSync(path.join(project, "must-not-exist")), false);
 
   // Kill our own test client after its command takes effect. No replay on resume.
@@ -356,7 +385,7 @@ try {
   const retried = retryEvents.filter(e => e.action === "provider");
   assert.deepEqual(retried.map(e => e.status), ["retry", "ok"]);
   assert.deepEqual(retried.map(e => e.attempt), [1, 2]);
-  assert.ok(wait.duration_us >= 450000, "measure the real 500ms wait");
+  assert.equal(wait.planned_ms, 0, "honor an explicit Retry-After of zero");
   const total = retryEvents.find(e => e.type === "timing_summary");
   assert.equal(total.net_us, total.duration_us - wait.duration_us);
   assert.equal(wait.http_status,429);
@@ -368,6 +397,38 @@ try {
   const retrySession = retryEvents.find(e => e.type === 'session').directory;
   assert.equal(JSON.parse(read(path.join(retrySession,'.state/meta.json'))).cost_usd, 0.000740);
 
+  // A 200 stream can fail before its first text, even after proposing a call.
+  const failStream = (error, prefix="") => queue.push((_,res) => {
+    res.writeHead(200,{"Content-Type":"text/event-stream"});
+    res.end(prefix + sse({type:"response.failed",response:{status:"failed",error}}));
+  });
+  failStream({message:key},sse({type:"response.output_item.done",output_index:0,
+    item:call("discard","echo failed > must-not-exist")}));
+  queue.push((_,res)=>{
+    res.writeHead(503,{"Content-Type":"application/json","Retry-After":"0"});
+    res.end(JSON.stringify({error:{code:"server_error",message:key}}));
+  });
+  failStream({code:"server_error",message:key,retry_after_ms:1});
+  answer(reply("stream recovered"));
+  const reconnect = lines((await run([...flags,"--json","-p","recover failed stream"])).stdout);
+  assert.equal(reconnect.at(-1).summary,"stream recovered");
+  assert.deepEqual(reconnect.filter(e=>e.type==="retry").map(e=>[e.layer,e.attempt]),
+    [["stream",1],["request",1],["stream",2]]);
+  for (const body of requests.slice(-4)) assert.deepEqual(body,requests.at(-1));
+  assert.equal(fs.existsSync(path.join(project,"must-not-exist")),false);
+  for (const code of ["invalid_request_error","insufficient_quota","server_overloaded"]) {
+    const before=requests.length;
+    failStream({code,message:key});
+    await run([...flags,"-p","permanent failure"],1);
+    assert.equal(requests.length,before+1);
+  }
+  failStream({code:"server_error",message:key},sse({type:"response.output_text.delta",delta:"partial"}));
+  const partial=await run([...flags,"-p","partial reply"],1);
+  assert.match(partial.stderr,/Not retried after partial assistant text/);
+  for(let n=0;n<6;n++) failStream({code:"server_error",message:key,retry_after_ms:0});
+  const exhausted=lines((await run([...flags,"--json","-p","stop after five"],1)).stdout);
+  assert.equal(exhausted.filter(e=>e.type==="retry").length,5);
+  assert.match(exhausted.at(-1).summary,/Stopped after 5 stream retries/);
   await run([...flags, "--thinking", "invalid", "-p", "rejected"], 2);
   answer(reply("selected"));
   await run([...flags, "--thinking", "high", "--model", "demo", "-p", "test settings"]);
@@ -378,7 +439,7 @@ try {
   assert.deepEqual(requests.at(-1).reasoning, {effort: "high"});
   answer(reply("automatic"));
   await run([...flags, "-c", "--thinking", "default", "-p", "reset effort"]);
-  assert.ok(!("reasoning" in requests.at(-1)));
+  assert.deepEqual(requests.at(-1).reasoning,{effort:"medium"});
 
   answer(call("failed_command", "echo test; exit 7"), {...call("timeout", ""),
     arguments: JSON.stringify({command: "sleep 4", timeout_s: 1})});
@@ -411,7 +472,7 @@ try {
 
   if (process.argv[4]) {
     const beforeConsole = requests.length;
-    answer(call("preview_fail", "exit 1"), call("preview_edit", "echo test >preview.txt"));
+    answer(call("preview_fail", "exit 1"), call("preview_edit", "echo PREVIEW_RESULT; echo test >preview.txt"));
     answer(reply("**STREAM_SUCCESS** " + "old detail ".repeat(90)));
     answer(reply("RESUME_SUCCESS"));
     answer(reply("THIRD_SUCCESS"));
@@ -423,7 +484,7 @@ try {
       // The client must close this stream on Ctrl+C without a completed frame.
     });
     answer(call("interactive_stop", "echo ready > working-marker; sleep 40"));
-    answer(call("interactive_finish", "echo ready > finishing-marker; until test -f finish-turn; do sleep 0.1; done"));
+    answer(call("interactive_finish", "echo LIVE_PREVIEW; echo ready > finishing-marker; until test -f finish-turn; do sleep 0.1; done"));
     answer(reply("RECOVERED"));
     answer(reply("FIRST_ANSWER"));
     answer(reply("SECOND_ANSWER"));
@@ -434,6 +495,8 @@ try {
     assert.equal(exit, 0, "Interactive preference test failed");
     assert.equal(requests.length - beforeConsole, 12, "Only submitted prompts should trigger requests");
     const consoleTurns = requests.slice(beforeConsole, beforeConsole + 6);
+    assert.equal(consoleTurns[1].input.filter(i => i.type === "function_call_output" && i.call_id === "preview_fail").length,1);
+    assert.ok(!JSON.stringify(consoleTurns[1].input).includes("Fixture detail"));
     const recovered = requests.at(-3).input;
     for (const [offset, priorReply, prompt] of [[-2, "RECOVERED", "queued one"], [-1, "FIRST_ANSWER", "queued\ntwo"]]) {
       const input = requests.at(offset).input.filter(item => ["assistant", "user"].includes(item.role));
@@ -455,6 +518,7 @@ try {
     const session = first.instructions.match(/Your editable context is stored in (.+)\/transcript\.json\./);
     assert.ok(session);
     assert.equal(first.instructions, expectedPrompt(session[1]));
+    assert.equal(consoleTurns[1].instructions,first.instructions);
     const compacted = consoleTurns.at(-1);
     assert.equal(first.instructions,compacted.instructions);
     assert.ok(compacted.input[0].content[0].text.includes("SYNTHETIC_HANDOFF"));

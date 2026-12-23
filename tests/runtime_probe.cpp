@@ -1,6 +1,8 @@
 // Test only: compare pure runtime functions, without a provider, shell or real session.
 #include "core/agent.hpp"
+#include "core/context.hpp"
 #include "core/compaction.hpp"
+#include "core/prompt.hpp"
 #include <iostream>
 
 using namespace fh;
@@ -11,6 +13,21 @@ Json evaluate(const Json& test) {
     if (op == "tools") return tool_specs(test.at("user").get<std::string>(), test.at("interactive"));
     if (op == "truncate") return truncate_middle(test.at("text"), test.at("limit"), test.at("path").get<std::string>());
     if (op == "overflow") return c::overflow(test.at("status"), test.at("code").get<std::string>(), test.at("body").get<std::string>());
+    if (op == "response_history") return response_history(Options{},test.at("output"));
+    if (op == "body" || op == "summary_body") {
+        Options opts;
+        opts.session = test.at("session").get<std::string>();
+        opts.model = "fixture";
+        opts.interactive = test.at("interactive");
+        opts.thinking = test.at("effort");
+        if (op == "summary_body") {
+            opts.context.window = test.at("window");
+            opts.chatgpt = test.at("plan");
+            return summary_request(opts,test.at("content").get<std::string>());
+        }
+        opts.instructions = freehand_prompt(opts.session,opts.api);
+        return request_for(opts, test.at("input"));
+    }
     if (op == "pricing") {
         Options opts;
         opts.model = test.at("model");

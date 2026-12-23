@@ -16,6 +16,11 @@ add_compile_options(/utf-8 /permissive- /W4 /EHsc /Zc:__cplusplus /bigobj)
 # Keep the CLI self-contained. Track the Markdown inputs even on incremental builds.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     src/prompts/prompt.md src/prompts/fixed-control.md)
+# The Microsoft FreeHand base prompt is immutable, including in builds without tests.
+file(SHA256 src/prompts/prompt.md FREEHAND_PROMPT_SHA256)
+if(NOT FREEHAND_PROMPT_SHA256 STREQUAL "aea7a9a804c2c1fa32fc42b90b36dd4cc49cc320afddf1f8ea624766e010802c")
+  message(FATAL_ERROR "Restore the original Microsoft FreeHand prompt. Do not edit or extend it.")
+endif()
 file(READ src/prompts/prompt.md FREEHAND_PROMPT)
 file(READ src/prompts/fixed-control.md CONTROL_PROMPT)
 configure_file(src/core/prompt.cpp.in generated/prompt.cpp @ONLY NEWLINE_STYLE LF)

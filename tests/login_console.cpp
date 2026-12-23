@@ -90,7 +90,7 @@ bool resize_menu() {
             auto hint = text.find(L"Terminal colors");
             if (below.Y == info.srWindow.Bottom && info.dwCursorPosition.X == 6 &&
                 static_cast<size_t>(info.dwCursorPosition.Y) == pos/stride &&
-                hint != text.npos && hint == text.rfind(L"Terminal colors") && text.find(L"Frank") != text.npos &&
+                hint != text.npos && hint == text.rfind(L"Terminal colors") && text.find(L"/login") != text.npos &&
                 state.find(L"Esc close") == static_cast<size_t>(rect.Right-rect.Left)-wcslen(L"Esc close") &&
                 menu.starts_with(L"→ /theme") && meta.find(L"ctx 0") != meta.npos) return true;
         } while (GetTickCount64() < until);
@@ -179,16 +179,29 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
 
     // Transient composer rows are replaced when the draft is submitted.
     // Only advance the transcript search offset past committed content.
-    if (!expect(L"Frank")) return 6;
+    if (!expect(L"/login")) return 6;
     auto committed = cursor;
-    if (!expect(resume ? L"› Ask a follow-up" : L"› What would you like to work on?")) return 56;
+    auto prompt = resume ? L"› Ask a follow-up" : L"› What would you like to work on?";
+    if (!expect(before.srWindow.Right-before.srWindow.Left < static_cast<int>(wcslen(prompt)) ? L"› Ask Frank" : prompt)) return 56;
     CONSOLE_SCREEN_BUFFER_INFO after{};
     if (!GetConsoleScreenBufferInfo(output,&after)) return 74;
     auto count = DWORD(after.dwSize.X)*(after.srWindow.Bottom-after.srWindow.Top+1);
     std::wstring visible(count,L' ');
     if (!ReadConsoleOutputCharacterW(output,visible.data(),count,{0,after.srWindow.Top},&written) ||
-        visible.find(L"Frank") >= static_cast<size_t>(after.dwSize.X) ||
         visible.find(L"PowerShell startup") != visible.npos || visible.find(L"STALE") != visible.npos) return 75;
+    int w = after.srWindow.Right-after.srWindow.Left;
+    int h = after.srWindow.Bottom-after.srWindow.Top+1;
+    if (w >= 32 && h >= 14) {
+        bool full = w >= 61;
+        auto indent = (w-(full ? 59 : w < 44 ? w : 44))/2;
+        size_t logo = (h >= 18 ? after.dwSize.X : 0)+indent;
+        auto art = std::wstring_view(visible).substr(logo);
+        if (!art.starts_with(L" ▄████▀▀▀▀████▄ ") && !art.starts_with(L"      ▄▄▄▄      ")) return 107;
+        if (full) {
+            if (visible.find(L"██████  █████▄  ▄████▄") != logo+after.dwSize.X+20) return 108;
+        } else if (visible.find(L"Frank") != logo+2*after.dwSize.X+18) return 109;
+        if (h >= 18 && w >= 50 && visible.find(L"Tip  Review Frank’s latest changes with /diff") == visible.npos) return 110;
+    } else if (!visible.starts_with(L"Frank")) return 75;
     if (after.dwCursorPosition.Y != after.srWindow.Bottom-1 ||
         visible.substr(visible.size()-after.dwSize.X).find(L"ctx ") == visible.npos) return 76;
     cursor = committed;
@@ -199,6 +212,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_line(input, L"/prompt") || !expect(L"{transcript_path}")) return 48;
             if (!type_line(input, L"/model fixture") || !expect(L"Model: fixture")) return 19;
             if (!type_line(input, L"/thi\t high") || !expect(L"Thinking: high")) return 20;
+            if (!type_line(input, L"/thinking full") || !expect(L"Reasoning summaries: full")) return 106;
             if (!type_line(input, L"/persist on") || !expect(L"Project persistence: on")) return 21;
             // Combine unmarked and bracketed terminal pastes into one turn.
             // Split the bracketed text across reads, even inside CRLF.
@@ -208,7 +222,10 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_keys(input,L"\033[200~\r")) return 81;
             Sleep(60);
             if (!type_keys(input,L"\n\r/quit\r\n\tlast line\033[201~") || !expect(L"  last line")) return 82;
-            if (!type_keys(input,L"\r") || !expect(L"exit 1,") || !expect(L"STREAM_SUCCESS")) return 22;
+            if (!type_keys(input,L"\r") || !expect(L"◇ Fixture title") || !expect(L"│ Fixture detail") ||
+                !expect(L"exit 1,") || !expect(L"preview.txt") ||
+                !expect(L"Turn 1 · 2 actions · 1 failed") || !expect(L"s task total") || !expect(L"STREAM_SUCCESS") ||
+                !expect(L"Turn 2 · Replied") || !expect(L"s task total")) return 22;
             auto transcript = screen();
             auto start = transcript.find(L"› line one");
             if (start == transcript.npos || transcript.find(L"  line two") != start+after.dwSize.X ||
@@ -220,6 +237,20 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             cursor = committed;
             if (!press(input,VK_DOWN) || !type_keys(input,L"!") || !expect(L"› a!b") || !press(input,VK_ESCAPE)) return 65;
             cursor = committed;
+            // Look at a result without committing the draft or printing the preview in scrollback.
+            if (!type_keys(input,L"alpha beta") || !press(input,VK_LEFT,LEFT_CTRL_PRESSED) ||
+                !press(input,'O',LEFT_CTRL_PRESSED) || !in_dock(L"│ PREVIEW_RESULT",3) ||
+                !press(input,VK_ESCAPE) || !in_dock(L"› alpha beta",1)) return 101;
+            if (!press(input,'R',LEFT_CTRL_PRESSED) || !type_keys(input,L"nomatch") ||
+                !in_dock(L"No matching prompts",2) || !press(input,VK_RETURN) ||
+                !press(input,VK_ESCAPE) || !type_keys(input,L"!") || !in_dock(L"› alpha !beta",1)) return 102;
+            if (!press(input,VK_END) || !press(input,VK_BACK,LEFT_CTRL_PRESSED) ||
+                !type_keys(input,L"gamma delta") || !press(input,VK_HOME) || !press(input,VK_RIGHT,LEFT_CTRL_PRESSED) ||
+                !press(input,VK_DELETE,LEFT_CTRL_PRESSED) || !in_dock(L"› alpha delta",1)) return 103;
+            // A case-insensitive match in a later line restores the entire draft, not a flattened label.
+            if (!press(input,'R',LEFT_CTRL_PRESSED) || !type_keys(input,L"LaSt") ||
+                !in_dock(L"→ line one↵line two",2) || !press(input,VK_RETURN) ||
+                !in_dock(L"› line one",5) || !in_dock(L"  last line",1) || !press(input,VK_ESCAPE)) return 104;
         } else {
             if (!type_line(input, L"/runtime") || !expect(L"legacy or custom")) return 49;
             if (!type_line(input, L"/prompt") || !expect(L"saved console fixture")) return 50;
@@ -227,7 +258,8 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_line(input, L"/context") || !expect(L"Working context:")) return 26;
             if (!type_line(input, L"/context snapshot") || !expect(L"Saved context:")) return 27;
             if (!type_line(input, L"/history 1") || !expect(L"STREAM_SUCCESS")) return 25;
-            if (!type_line(input, L"followup") || !expect(L"RESUME_SUCCESS") || !ready_prompt(L"Done in")) return 23;
+            if (!type_line(input, L"followup") || !expect(L"RESUME_SUCCESS") ||
+                !expect(L"Turn 3 · Replied") || !ready_prompt(L"Done in")) return 23;
             if (!type_line(input, L"/prompt migrate") || !expect(L"Type yes:") ||
                 !type_line(input, L"yes") || !expect(L"Prompt migrated.")) return 52;
             if (!type_line(input, L"/runtime") || !expect(L"Microsoft FreeHand")) return 53;
@@ -257,7 +289,11 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             while (!fs::exists("finishing-marker") && GetTickCount64()<deadline) Sleep(15);
             // Hold Bash open until two prompts have been queued. A slash command
             // must remain editable across both turns, even after pressing Enter.
-            if (!fs::exists("finishing-marker") || !type_keys(input,L"queued one") || !press(input,VK_RETURN,LEFT_CTRL_PRESSED) || !in_dock(L"1 queued",1)) return 93;
+            if (!fs::exists("finishing-marker") || !in_dock(L"Ctrl+O output",1) ||
+                !press(input,'O',LEFT_CTRL_PRESSED) || !in_dock(L"│ LIVE_PREVIEW",2) ||
+                !press(input,'O',LEFT_CTRL_PRESSED) || !in_dock(L"Ctrl+O output",1)) return 105;
+            if (!type_keys(input,L"queued temp") || !press(input,VK_BACK,LEFT_CTRL_PRESSED) ||
+                !type_keys(input,L"one") || !press(input,'Q',LEFT_CTRL_PRESSED) || !in_dock(L"1 queued",1)) return 93;
             if (!type_keys(input,L"\033[200~queued\rtwo\033[201~") || !press(input,VK_RETURN,LEFT_CTRL_PRESSED) || !in_dock(L"2 queued",1)) return 95;
             if (!type_line(input,L"steer") || !in_dock(L"3 queued",1) || !press(input,VK_UP) ||
                 !in_dock(L"steer│") || !type_line(input,L" now") || !in_dock(L"3 queued",1)) return 97;

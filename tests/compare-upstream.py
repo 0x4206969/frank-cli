@@ -18,6 +18,7 @@ import zipfile
 import pytest
 
 PIN = '200c7d95865d81901c6dc2d9a33a64de433e7803'
+AUDITED = '1c8c647b2e6f6757be612ef440b10697d881e4f9'
 HELLO = 'tests/test_runtime.py::test_loop_runs_bash_then_finishes_and_carries_reasoning'
 CASES = [
     'tests/test_pricing_display.py::test_gpt_6_1_sol_bills_reads_writes_and_plain_input_separately',
@@ -289,6 +290,7 @@ def main():
     parser.add_argument('checkout', type=Path)
     parser.add_argument('exe', type=Path)
     parser.add_argument('report', type=Path)
+    parser.add_argument('--revision', choices=(PIN, AUDITED), default=PIN)
     parser.add_argument('--check-speed', action='store_true', help='Require a non-slower hello-file median')
     args = parser.parse_args()
     exe, report = args.exe.resolve(strict=True), args.report.resolve()
@@ -297,7 +299,7 @@ def main():
         # Read Git objects, not a possibly edited checkout or its CRLF substitutions.
         archive = root / 'ms.zip'
         subprocess.run(['git', '--no-replace-objects', '-C', args.checkout, '-c', 'core.autocrlf=false', 'archive',
-                        '--format=zip', '-o', archive, PIN, 'src/freehand', 'tests', 'pyproject.toml', 'LICENSE'], check=True)
+                        '--format=zip', '-o', archive, args.revision, 'src/freehand', 'tests', 'pyproject.toml', 'LICENSE'], check=True)
         with zipfile.ZipFile(archive) as source:
             source.extractall(root / 'ms')
         keep = {'systemroot', 'systemdrive', 'comspec', 'programfiles', 'programdata', 'pathext', 'path', 'temp', 'tmp', 'windir'}
@@ -340,7 +342,7 @@ def main():
             got = json.loads(subprocess.check_output([probe], input=json.dumps([fixture]).encode(), timeout=10))
             record(case, expected, got)
         passed = sum(not r['differences'] for r in rows)
-        data = dict(revision=PIN, executable_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
+        data = dict(revision=args.revision, executable_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
                     matched=passed, total=len(rows), cases=rows)
         data['probe_sha256'] = hashlib.sha256(probe.read_bytes()).hexdigest()
         if args.check_speed and passed == len(rows):

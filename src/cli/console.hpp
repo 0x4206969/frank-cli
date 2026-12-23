@@ -21,6 +21,7 @@ const wchar_t* titanium_ink(Ink ink);
 struct PromptStatus {
     std::string model, effort, project, branch, mode, usage, outcome;
     int64_t context = 0;
+    std::chrono::steady_clock::time_point turnStart{};
     bool failed = false, followup = false;
 };
 
@@ -30,7 +31,8 @@ class Footer {
     bool enabled_, color_;
     std::mutex mutex_;
     std::condition_variable_any wake_;
-    std::wstring label_, preview_;
+    std::wstring label_, preview_, toolOutput_;
+    bool runningTool_ = false, peek_ = false;
     PromptStatus status_;
     int row_ = -1, bottom_ = -1, width_ = 0;
     unsigned frame_ = 0;
@@ -43,7 +45,9 @@ class Footer {
 public:
     Footer(bool enabled, bool color);
     ~Footer();
-    void show(const PromptStatus& status, const std::string& label, bool busy = false);
+    void show(const PromptStatus& status, const std::string& label, bool busy = false, bool tool = false);
+    void tool_output(std::string_view text);
+    void toggle_preview();
     [[nodiscard]] std::unique_lock<std::mutex> before_text(std::string_view text);
     void preview(std::wstring_view text, size_t cursor, size_t queued);
     void hide();
@@ -69,6 +73,8 @@ public:
     bool styled() const { return vt_ && !contrast_; }
     void header(const std::string& project, std::string_view version, std::string_view connection) const;
     void operation(const std::string& name, const std::string& result) const;
+    void turn(int64_t number, size_t actions, size_t failed, bool replied, std::chrono::milliseconds elapsed,
+              std::chrono::milliseconds task) const;
     void changes(const Workspace& workspace) const;
     void diff_line(std::string_view text) const;
 };
@@ -85,6 +91,6 @@ public:
     std::vector<std::string> take_steering(Footer& footer);
     void while_working(Footer& footer, std::stop_source cancel, const std::function<void()>& work);
     void recall(std::vector<std::wstring> history) { history_ = std::move(history); }
-    std::string read(std::stop_token stop, const ConsoleStyle& style, const PromptStatus& status, bool advance);
+    std::string read(std::stop_token stop, const ConsoleStyle& style, const PromptStatus& status, bool advance, std::string_view lastTool);
 };
 } // namespace fh::cli

@@ -133,7 +133,7 @@ Reply query_headers(HINTERNET request) {
 struct Client::Impl {
     Handle session, connection;
     std::wstring path, headers;
-    bool tls{}, get_json{}, mcp{};
+    bool tls{}, get_json{}, mcp{}, responses{};
 };
 
 Client::Client(std::string api_base, std::string api_key, Operation op) : impl_(std::make_unique<Impl>()) {
@@ -143,6 +143,7 @@ Client::Client(std::string api_base, std::string api_key, Operation op) : impl_(
         std::any_of(api_base.begin(), api_base.end(), [](unsigned char ch){ return ch <= 32 || ch == 127; }))
         throw ProviderError("error", "Invalid API base URL");
     client.mcp = op == Operation::mcp;
+    client.responses = op == Operation::responses;
     while (!client.mcp && api_base.ends_with('/')) api_base.pop_back();
     bool model = op == Operation::responses || op == Operation::messages || op == Operation::chat;
     auto url = widen(api_base + (op == Operation::responses ? "/responses" : op == Operation::messages ?
@@ -194,6 +195,16 @@ Reply Client::send(const std::string& body, std::stop_token stop, const Consumer
     std::array<char, 16384> bytes;
     Request request(client.connection.get(), client.path, client.tls, client.get_json);
     const auto size = static_cast<DWORD>(body.size());
+    // Microsoft Responses.send uses the cache key in UUID form for session
+    // affinity. Keep this independent of MCP and never accept arbitrary headers.
+    if (client.responses && headers.contains("session_id")) {
+        const auto& id = headers.at("session_id").get_ref<const std::string&>();
+        if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != id.npos)
+            throw std::invalid_argument("Invalid Responses session ID.");
+        auto header = widen("session_id: " + id.substr(0,8) + "-" + id.substr(8,4) + "-" + id.substr(12,4)
+                            + "-" + id.substr(16,4) + "-" + id.substr(20) + "\r\n");
+        if (!WinHttpAddRequestHeaders(request.get(),header.c_str(),DWORD(-1),WINHTTP_ADDREQ_FLAG_ADD)) fail();
+    }
     std::wstring extra;
     if (client.mcp) {
         extra = client.headers;

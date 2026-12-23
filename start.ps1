@@ -3,9 +3,15 @@
 [CmdletBinding()]
 param(
     [ValidatePattern('^[0-9a-f]{32}$')][string]$Resume,
-    [switch]$Rebuild
+    [switch]$Rebuild,
+    [ValidateNotNullOrEmpty()][string]$Project
 )
 $ErrorActionPreference = 'Stop'
+# Resolve relative paths in the caller's directory, before building or waiting.
+if ($Project) {
+    $target = Get-Item -LiteralPath $Project -Force
+    if ($target -isnot [IO.DirectoryInfo]) { throw 'Project must be an existing filesystem directory.' }
+}
 $updater = Join-Path $PSScriptRoot 'update.ps1'
 if ($Resume) {
     $data = if ($env:FRANK_HOME) { $env:FRANK_HOME } elseif ($env:FHWIN_HOME) { $env:FHWIN_HOME } else {
@@ -40,5 +46,11 @@ if ($Rebuild -or !$exe) {
 }
 $options = @('--persistent')
 if ($Resume) { $options += @('--resume', $Resume) }
-& $exe @options
-exit $LASTEXITCODE
+if ($Project) { Push-Location -LiteralPath $target.FullName }
+try {
+    & $exe @options
+    $code = $LASTEXITCODE
+} finally {
+    if ($Project) { Pop-Location }
+}
+exit $code

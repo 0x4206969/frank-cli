@@ -36,6 +36,47 @@ TEST_CASE("Responses stream decodes arbitrary byte boundaries and preserves prov
     }
 }
 
+TEST_CASE("Replayed Responses items replace only their explicit index within one stream") {
+    Stream stream({});
+    auto done = [&](const char* text, int index = -1) {
+        Json event{{"type","response.output_item.done"},{"item",{{"type","message"},{"text",text}}}};
+        if (index >= 0) event["output_index"] = index;
+        CHECK_FALSE(stream.feed("data: " + event.dump() + "\n\n"));
+    };
+    done("old",1); done("unindexed"); done("first",0); done("updated",1); done("last");
+    REQUIRE(stream.feed("event: response.incomplete\ndata: {\"response\":{\"status\":\"incomplete\","
+                        "\"output\":[{\"type\":\"message\",\"text\":\"stale\"}]}}\n\n"));
+    auto output = stream.finish().at("output");
+    REQUIRE(output.size() == 4);
+    CHECK(output[0]["text"] == "first");
+    CHECK(output[1]["text"] == "updated");
+    CHECK(output[2]["text"] == "unindexed");
+    CHECK(output[3]["text"] == "last");
+}
+
+TEST_CASE("Only successful streams journal completed summary parts, bounded by Unicode character count") {
+    std::vector<std::string> saved;
+    Stream stream([&](const Json& event) {
+        if (event.at("type") == "reasoning") saved.push_back(event.at("text").get<std::string>());
+    });
+    auto frame = [&](Json event) { return stream.feed("data: " + event.dump() + "\n\n"); };
+    auto delta = [&](const std::string& text) {
+        CHECK_FALSE(frame({{"type","response.reasoning_summary_text.delta"},{"delta",text}}));
+    };
+    delta("**Title"); delta("**\nSummary");
+    CHECK_FALSE(frame({{"type","response.reasoning_summary_part.done"}}));
+    std::string prefix(19999, 'a');
+    delta(prefix); delta("🙂discarded");
+    CHECK_FALSE(frame({{"type","response.reasoning_summary_part.done"}}));
+    delta("unfinished");
+    CHECK(saved.empty());
+    REQUIRE(frame({{"type","response.completed"},{"response",{{"status","completed"},{"output",Json::array()}}}}));
+    stream.finish();
+    REQUIRE(saved.size() == 2);
+    CHECK(saved[0] == "**Title**\nSummary");
+    CHECK(saved[1] == prefix + "🙂");
+}
+
 TEST_CASE("A proposed function call alone cannot complete a Responses stream") {
     Stream stream({});
     REQUIRE_FALSE(stream.feed(
