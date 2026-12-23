@@ -99,7 +99,11 @@ function answer(...items) {
       frames.splice(1,0,frames[0]);
       frames.unshift(sse({type:"response.reasoning_summary_part.added"}),
         sse({type:"response.reasoning_summary_text.delta",delta:"**Fixture"}),
-        sse({type:"response.reasoning_summary_text.delta",delta:" title**\n\nFixture detail"}),
+        sse({type:"response.reasoning_summary_text.delta",delta:" title**"}),
+        sse({type:"response.reasoning_summary_text.done",text:"**Fixture title**\n\nFixture detail"}),
+        sse({type:"response.reasoning_summary_part.done"}),
+        sse({type:"response.reasoning_summary_part.added"}),
+        sse({type:"response.reasoning_summary_text.delta",delta:"Plain text ".repeat(12) + "FULL_END"}),
         sse({type:"response.reasoning_summary_part.done"}));
     }
     if (items[0]?.type === "message")
@@ -528,7 +532,8 @@ try {
     assert.deepEqual(consoleTurns.at(-2).tools, []);
     const last = consoleTurns.at(-4);
     assert.equal(last.model, "fixture");
-    assert.deepEqual(last.reasoning,{effort:'high',summary:'auto'});
+    assert.deepEqual(first.reasoning,{effort:'high',summary:'detailed'});
+    assert.deepEqual(last.reasoning,{effort:'high',summary:'detailed'});
     assert.ok(last.input.some(item => item.content?.[0]?.text?.includes("line one\nline two")));
     assert.ok(last.input.some(item => item.content?.[0]?.text?.includes("STREAM_SUCCESS")));
   }

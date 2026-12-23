@@ -114,13 +114,16 @@ sid = '1234567890abcdef1234567890abcdef'
 output = [dict(type='reasoning', id='rs', encrypted_content='opaque', summary=[], status='completed'),
           dict(type='reasoning', id='dropped', summary=[]),
           dict(type='message', id='m1', role='assistant', content=[dict(type='output_text',text='OK')],
-               status='completed', phase='commentary'),
+               status='completed', extra='drop'),
           dict(call, id='fc', status='completed', extra='drop'),
           dict(type='message', content=[dict(type='output_text', text='no role')]),
           dict(user_message('steered'), id='user', phase='retain')]
 kept, _, _ = wire.digest(dict(output=output))
 compare('response_history', kept, output=output)
+# The pinned digest predates assistant phase preservation. Keep its exact
+# comparison above; exercise the reference wire builder with phased history.
 items = [user_message('start'), *kept, dict(result, id='result_id'), output[1]]
+items = [dict(item, phase='commentary') if item.get('id') == 'm1' else item for item in items]
 base = (root / 'src/freehand/prompt.md').read_text(encoding='utf-8').replace(
     '{transcript_path}', sid + '/transcript.json').replace('{image_part}', wire.image_part)
 for interactive in (False, True):

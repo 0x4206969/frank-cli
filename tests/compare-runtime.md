@@ -33,7 +33,7 @@ Do not infer model quality, server throughput, or normalized paper speed from lo
 
 | Microsoft function | Native implementation | Tested surface |
 |---|---|---|
-| `Responses.body`, `Responses.digest` | `core/agent_loop.cpp` | Six full ordinary API request bodies using only the Microsoft base prompt (interactive/headless × three effort settings); replay of encrypted reasoning, calls, IDs, extra fields, and steered input |
+| `Responses.body`, `Responses.digest` | `core/agent_loop.cpp` | Six full ordinary API request bodies using only the Microsoft base prompt (interactive/headless × three effort settings); replay of encrypted reasoning, calls, IDs, extra fields, and steered input. The digest comparison uses an unphased message because the pin drops `phase`. Body comparisons use phased assistant history, and native tests check preservation through restart. |
 | `SummaryRequest`, `Responses.body` | `core/context.cpp` | 18 full summary bodies, including constrained and unspecified windows and plan omission of the output cap. The Python fixture supplies the cap using the formula in `Agent.compact_context`; the native suite separately checks the 255/256 boundary. |
 | `agent.tool_specs`, `agent.truncate_middle` | `core/agent_loop.cpp`, `win32/shell.cpp` | Both schemas, UTF-8 limits and file references |
 | `base_model`, `PRICING`, `Agent._rates` | `core/pricing.cpp`, `core/meter.cpp` | 52 built-in models with direct and gateway names; exact boundary and first token above it, including nonstandard thresholds |

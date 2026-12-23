@@ -222,7 +222,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_keys(input,L"\033[200~\r")) return 81;
             Sleep(60);
             if (!type_keys(input,L"\n\r/quit\r\n\tlast line\033[201~") || !expect(L"  last line")) return 82;
-            if (!type_keys(input,L"\r") || !expect(L"◇ Fixture title") || !expect(L"│ Fixture detail") ||
+            if (!type_keys(input,L"\r") || !expect(L"◇ Fixture title") || !expect(L"│ Fixture detail") || !expect(L"FULL_END") ||
                 !expect(L"exit 1,") || !expect(L"preview.txt") ||
                 !expect(L"Turn 1 · 2 actions · 1 failed") || !expect(L"s task total") || !expect(L"STREAM_SUCCESS") ||
                 !expect(L"Turn 2 · Replied") || !expect(L"s task total")) return 22;

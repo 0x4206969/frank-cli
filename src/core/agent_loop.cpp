@@ -30,7 +30,7 @@ void configure_request(Json& request, const Options& opts) {
     if (!opts.paper && !opts.session.empty()) {
         request["prompt_cache_key"] = utf8(opts.session.filename());
         if (opts.interactive) {
-            request["reasoning"]["summary"] = "auto";
+            request["reasoning"]["summary"] = opts.detailed_summary ? "detailed" : "auto";
         }
     }
 }
@@ -84,6 +84,9 @@ Json response_history(const Options& opts, const Json& output) {
         } else if (type == "message" && item.value("role", "assistant") != "user") {
             history.push_back({{"type","message"}, {"role",item.value("role","assistant")},
                                {"id",item.value("id",Json{})}, {"content",item.value("content",Json::array())}});
+            // Stateless Responses replay must distinguish commentary from a final answer.
+            if (history.back().at("role") == "assistant" && item.contains("phase"))
+                history.back()["phase"] = item.at("phase");
         } else history.push_back(item);
     }
     return history;
@@ -420,7 +423,9 @@ Result submit(const Options& opts, std::string text, ISessionStore& store, IProv
         retried_edit = recovering = false;
         if (parsed.refused) return finish("refusal", "The model declined this request.");
         const bool incomplete = response.at("status") == "incomplete";
-        if (!incomplete && parsed.calls.empty() && parsed.reply.find_first_not_of(" \n\r\t") == std::string::npos) {
+        // A truncated response with neither text nor a call must consume the
+        // same retry allowance as an empty completed response.
+        if (parsed.calls.empty() && parsed.reply.find_first_not_of(" \n\r\t\v\f") == std::string::npos) {
             if (++empty >= 3) return finish("error", "the model returned no assistant text or tool calls in 3 consecutive responses; no final answer was received");
             if (emit) emit({{"type","retry"},{"layer","empty"},{"delay_ms",200},{"attempt",empty}});
             std::mutex mutex;

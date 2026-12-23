@@ -240,6 +240,34 @@ TEST_CASE_METHOD(Harness, "Empty completed replies have a bounded retry count") 
     CHECK(provider.seen.size() == 3);
 }
 
+TEST_CASE_METHOD(Harness, "Empty incomplete and completed responses share the same three-reply limit") {
+    opts.max_turns = Options::unlimited_turns;
+    auto truncated = response({}, "incomplete");
+    truncated["incomplete_details"] = {{"reason","max_output_tokens"}};
+    SECTION("Every response is truncated") { provider.scripted.assign(3, truncated); }
+    SECTION("Alternating status and whitespace cannot reset the limit") {
+        provider.scripted = {truncated, response({assistant(" \n")}), response({assistant("\t")}, "incomplete")};
+    }
+    auto result = run();
+    REQUIRE(result.status == "error");
+    CHECK(result.summary.find("3 consecutive responses") != std::string::npos);
+    REQUIRE(provider.seen.size() == 3);
+    CHECK(provider.seen[0] == provider.seen[2]);
+    CHECK(store->meta().at("model_calls") == 3);
+    CHECK(store->meta().at("input_tokens") == 240);
+    CHECK(shell.executed.empty());
+}
+
+TEST_CASE_METHOD(Harness, "Useful partial text or a tool call resets the empty-reply count") {
+    auto empty = response({}, "incomplete");
+    auto progress = response({assistant("Working")}, "incomplete");
+    SECTION("Partial assistant text") {}
+    SECTION("Tool call") { progress = response({call("step")}); }
+    provider.scripted = {empty, empty, progress, empty, response({assistant("done")})};
+    CHECK(run().summary == "done");
+    CHECK(provider.seen.size() == 5);
+}
+
 TEST_CASE_METHOD(Harness, "Only fresh provider responses can launch commands") {
     atomic_write(opts.session / "transcript.json", Json::array({call("offline")}).dump());
     provider.scripted = {response({assistant("ok")})};
@@ -278,6 +306,31 @@ TEST_CASE_METHOD(Harness, "Stateless replay keeps opaque reasoning and call IDs 
     CHECK(history[2].at("call_id") == "c1");
     CHECK_FALSE(history[2].contains("id"));
     CHECK(history[3].at("call_id") == "c1");
+}
+
+TEST_CASE_METHOD(Harness, "Assistant phases survive tool rounds and a reopened Responses session") {
+    auto update = assistant("Starting");
+    update["phase"] = "commentary";
+    update["id"] = "msg_first";
+    update["status"] = "completed";
+    auto answer = assistant("Finished");
+    answer["phase"] = "final_answer";
+    provider.scripted = {response({update,call("step")}), response({answer}), response({assistant("Next")})};
+    REQUIRE(run().summary == "Finished");
+    const auto& replay = provider.seen.at(1).at("input").at(1);
+    CHECK(replay.at("phase") == "commentary");
+    CHECK_FALSE(replay.contains("id"));
+    CHECK_FALSE(replay.contains("status"));
+    store.reset();
+    store = open_session(opts.session, {});
+    REQUIRE(run().summary == "Next");
+    std::vector<std::string> phases;
+    for (const auto& item : provider.seen.at(2).at("input")) {
+        if (item.value("role", "") == "assistant") phases.push_back(item.at("phase").get<std::string>());
+        else CHECK_FALSE(item.contains("phase"));
+    }
+    CHECK(phases == std::vector<std::string>{"commentary", "final_answer"});
+    CHECK_FALSE(store->items().at(store->items().size()-2).contains("phase"));
 }
 
 TEST_CASE_METHOD(Harness, "Position probes distinguish active evidence from recoverable evidence") {

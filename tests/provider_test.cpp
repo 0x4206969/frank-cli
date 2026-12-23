@@ -5,6 +5,7 @@
 #include <chrono>
 #include <future>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 using namespace fh;
@@ -75,6 +76,132 @@ TEST_CASE("Only successful streams journal completed summary parts, bounded by U
     REQUIRE(saved.size() == 2);
     CHECK(saved[0] == "**Title**\nSummary");
     CHECK(saved[1] == prefix + "🙂");
+}
+
+TEST_CASE("Public summary snapshots complete a preview exactly once without exposing other fields") {
+    std::vector<std::string> displayed, saved;
+    Stream stream([&](const Json& event) {
+        if (event.at("type") == "reasoning_summary_complete") displayed.push_back(event.at("text").get<std::string>());
+        if (event.at("type") == "reasoning") saved.push_back(event.at("text").get<std::string>());
+    });
+    const std::string heading = "**Checking results**";
+    std::string expected = heading + "\n\nThe verification passed.";
+    auto frame = [&](Json event) { return stream.feed("data: " + event.dump() + "\n\n"); };
+    auto part = [](const std::string& text) { return Json{{"type","summary_text"},{"text",text}}; };
+    Json item{{"type","reasoning"},{"id","rs_1"},{"summary",Json::array({part(expected)})},
+              {"content",Json::array({{{"type","reasoning_text"},{"text","not a public summary"}}})},
+              {"encrypted_content","opaque"}};
+    Json final{{"status","completed"},{"output",Json::array({item})}};
+    SECTION("text.done includes more than the deltas") {
+        CHECK_FALSE(frame({{"type","response.reasoning_summary_text.delta"},{"delta",heading}}));
+        CHECK_FALSE(frame({{"type","response.reasoning_summary_text.done"},{"text",expected}}));
+        CHECK_FALSE(frame({{"type","response.reasoning_summary_part.done"},{"part",part(heading)}}));
+        final["output"] = Json::array();
+    }
+    SECTION("part.done alone carries the public text") {
+        CHECK_FALSE(frame({{"type","response.reasoning_summary_part.done"},{"part",part(expected)}}));
+        final["output"] = Json::array();
+    }
+    SECTION("an indexed item replay and the terminal response repeat the same part") {
+        for (int i=0; i<2; ++i)
+            CHECK_FALSE(frame({{"type","response.output_item.done"},{"output_index",0},{"item",item}}));
+    }
+    SECTION("the terminal summary extends a heading-only output item") {
+        item["summary"][0] = part(heading);
+        CHECK_FALSE(frame({{"type","response.output_item.done"},{"output_index",0},{"item",item}}));
+    }
+    SECTION("the provider returns just a heading") {
+        expected = heading;
+        final["output"][0]["summary"][0] = part(heading);
+    }
+    SECTION("a plain JSON response supplies the summary without a stream") {
+        REQUIRE(stream.finish_json(final.dump()) == final);
+        CHECK(displayed == std::vector<std::string>{expected});
+        CHECK(saved == displayed);
+        return;
+    }
+    SECTION("an interrupted attempt cannot publish its completed part") {
+        CHECK_FALSE(frame({{"type","response.reasoning_summary_text.done"},{"text",expected}}));
+        CHECK_THROWS(stream.finish());
+        CHECK(displayed.empty());
+        CHECK(saved.empty());
+        return;
+    }
+    REQUIRE(frame({{"type","response.completed"},{"response",final}}));
+    CHECK(displayed.empty());
+    CHECK(saved.empty());
+    stream.finish();
+    CHECK(displayed == std::vector<std::string>{expected});
+    CHECK(saved == displayed);
+}
+
+TEST_CASE("Summary display and journal follow the accepted indexed output item") {
+    std::vector<std::string> displayed, saved, expected;
+    Stream stream([&](const Json& event) {
+        if (event.at("type") == "reasoning_summary_complete") displayed.push_back(event.at("text").get<std::string>());
+        if (event.at("type") == "reasoning") saved.push_back(event.at("text").get<std::string>());
+    });
+    auto frame = [&](Json event) { return stream.feed("data: " + event.dump() + "\n\n"); };
+    auto summary = [](const char* text) { return Json{{"type","summary_text"},{"text",text}}; };
+    auto done = [&](const Json& item) {
+        CHECK_FALSE(frame({{"type","response.output_item.done"},{"output_index",0},{"item",item}}));
+    };
+    Json old{{"type","reasoning"},{"id","rs_old"},
+             {"summary",Json::array({summary("**Obsolete preview with a longer body**"), summary("Deleted")})}};
+    Json accepted{{"type","reasoning"},{"id","rs_new"},{"summary",Json::array({summary("**Accepted**")})}};
+    Json terminal = old;
+    expected = {"**Accepted**"};
+    SECTION("A shorter revision removes every old part even with a stale terminal list") {
+        done(old);
+        done(accepted);
+    }
+    SECTION("A correction can reuse its ID and still remove a part") {
+        accepted["id"] = old.at("id");
+        done(old);
+        done(accepted);
+        terminal = accepted;
+    }
+    SECTION("A replacement can stop being a reasoning item") {
+        done(old);
+        accepted = {{"type","message"},{"role","assistant"},{"content",Json::array()}};
+        done(accepted);
+        expected.clear();
+    }
+    SECTION("A pending part from another ID cannot replace the accepted item") {
+        CHECK_FALSE(frame({{"type","response.reasoning_summary_text.done"},{"item_id","rs_old"},
+                           {"output_index",0},{"summary_index",0},{"text","Stale response text"}}));
+        done(accepted);
+        terminal = accepted;
+    }
+    SECTION("New text after replacement survives an exact item replay") {
+        done(old);
+        expected = {"**Accepted**\n\nAdditional detail"};
+        CHECK_FALSE(frame({{"type","response.reasoning_summary_text.done"},{"item_id","rs_new"},
+                           {"output_index",0},{"summary_index",0},{"text",expected.front()}}));
+        done(accepted);
+        done(accepted);
+    }
+    REQUIRE(frame({{"type","response.completed"},{"response",{{"status","completed"},
+                  {"output",Json::array({terminal})}}}}));
+    REQUIRE(stream.finish().at("output") == Json::array({accepted}));
+    CHECK(displayed == expected);
+    CHECK(saved == expected);
+}
+
+TEST_CASE("Interleaved summary parts are keyed by output and summary index") {
+    std::vector<std::string> displayed;
+    Stream stream([&](const Json& event) {
+        if (event.at("type") == "reasoning_summary_complete") displayed.push_back(event.at("text").get<std::string>());
+    });
+    auto frame = [&](Json event) { return stream.feed("data: " + event.dump() + "\n\n"); };
+    for (auto [output, part, text] : {std::tuple{1,0,"Third"}, std::tuple{0,1,"Second"}, std::tuple{0,0,"First"}}) {
+        CHECK_FALSE(frame({{"type","response.reasoning_summary_text.done"},{"output_index",output},
+                           {"summary_index",part},{"text",text}}));
+    }
+    CHECK_FALSE(frame({{"type","response.reasoning_text.delta"},{"delta","not a summary"}}));
+    REQUIRE(frame({{"type","response.completed"},{"response",{{"status","completed"},{"output",Json::array()}}}}));
+    stream.finish();
+    CHECK(displayed == std::vector<std::string>{"First","Second","Third"});
 }
 
 TEST_CASE("A proposed function call alone cannot complete a Responses stream") {

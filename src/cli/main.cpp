@@ -300,7 +300,7 @@ bool confirm_trust(const fs::path& home, const fs::path& cwd) {
 }
 
 constexpr auto commands = R"(  /model [ID]           Choose a model; /model default clears the override
-  /thinking [titles|full|off]  Show provider summaries in the activity line, in full, or not at all
+  /thinking [titles|full|off]  Show titles, request detailed provider summaries, or hide them
   /effort [LEVEL]       default, none, minimal, low, medium, high, xhigh (also /thinking LEVEL)
   /persist on|off       Remember this project's session across launches
   /new                  Start fresh without deleting previous sessions
@@ -669,39 +669,44 @@ int run(Args& a, std::string& id) {
     // Display only provider-supplied public summaries. Never interpret opaque
     // reasoning items, append display text to the transcript, or change effort.
     std::string thinking_display = prefs.value("show_thinking","titles");
-    std::string summary_text, summary_title;
-    auto summary_event = [&](const Json& event, bool done) {
-        if (!ui || thinking_display == "off") return;
-        if (!done) summary_text += event.at("text").get_ref<const std::string&>();
-        auto first = summary_text.find_first_not_of(" \r\n\t");
-        if (first != summary_text.npos && summary_title.empty()) {
-            if (summary_text.compare(first,2,"**") == 0) {
-                auto end = summary_text.find("**",first+2);
-                if (end != summary_text.npos) {
-                    summary_title = summary_text.substr(first+2,end-first-2);
-                    summary_text.erase(0,end+2);
-                }
-            }
-            if (done && summary_title.empty()) {
-                auto end = summary_text.find_first_of("\r\n",first);
-                summary_title = excerpt(summary_text.substr(first,end-first),100);
-                summary_text.erase(0,end);
-            }
-            if (!summary_title.empty()) footer.show(prompt,excerpt(summary_title,240),true);
-        }
-        if (!done) return;
-        if (!summary_title.empty() && thinking_display == "full") {
-            footer.hide();
-            write(" ◇ " + summary_title + "\n",true,Ink::muted);
-            std::istringstream lines(summary_text);
-            for (std::string line; std::getline(lines,line);)
-                if (line.find_first_not_of(" \t\r") != line.npos) write(" │ " + line + "\n",true,Ink::muted);
-            footer.show(prompt,"Thinking",true);
-        }
-        summary_text.clear(); summary_title.clear();
-    };
     bool streaming = false, log_warning = false;
     std::string deferred;
+    std::string summary_preview;
+    bool preview_shown = false;
+    auto show_summary = [&](std::string_view text, bool complete) {
+        if (!ui || thinking_display == "off") return;
+        auto first = text.find_first_not_of(" \r\n\t");
+        if (first == text.npos) return;
+        text.remove_prefix(first);
+        auto end = text.starts_with("**") ? text.find("**",2) : text.npos;
+        std::string_view title;
+        if (end != text.npos) {
+            title = text.substr(2,end-2);
+            text.remove_prefix(end+2);
+        } else {
+            if (!complete) return; // A heading may be split across deltas.
+            end = text.find_first_of("\r\n");
+            title = text.substr(0,end);
+            text.remove_prefix(title.size());
+        }
+        if (!complete || thinking_display == "titles") {
+            if (!streaming) footer.show(prompt,excerpt(std::string(title),240),true);
+            preview_shown = true;
+            return;
+        }
+        // Print the confirmed public part once, never both a preview and its
+        // completed copy. Don't interrupt an answer that is already streaming.
+        std::string block = " ◇ " + std::string(title) + "\n";
+        std::istringstream lines{std::string(text)};
+        for (std::string line; std::getline(lines,line);)
+            if (line.find_first_not_of(" \t\r") != line.npos) block += " │ " + line + "\n";
+        if (streaming) deferred += block;
+        else {
+            footer.hide();
+            write(block,true,Ink::muted);
+            footer.show(prompt,"Thinking",true);
+        }
+    };
     auto flush_timings = [&] {
         streaming = false;
         if (!deferred.empty()) { write(deferred, true, Ink::muted); deferred.clear(); }
@@ -729,15 +734,27 @@ int run(Args& a, std::string& id) {
             if (ui && (action == "backoff" || action == "prepare")) footer.show(prompt,"Thinking",true);
             return;
         }
-        if (kind == "reasoning_summary_end") { summary_event(event,true); return; }
-        if (kind == "retry") { summary_text.clear(); summary_title.clear(); }
+        if (kind == "reasoning_summary_complete") {
+            show_summary(event.at("text").get_ref<const std::string&>(),true);
+            return;
+        }
+        if (kind == "reasoning_summary_end" || kind == "retry") {
+            summary_preview.clear(); preview_shown = false;
+            if (kind != "retry") return;
+        }
         if (kind != "text" && kind != "tool_output" && kind != "reasoning_summary") {
             auto record = event;
             record["time_ms"] = unix_ms();
             append_log(info.dir / "log/journal.jsonl", record);
         }
-        if (kind == "reasoning") return; // Completed part is journal-only; deltas already rendered.
-        if (ui && kind == "reasoning_summary") { summary_event(event,false); return; }
+        if (kind == "reasoning") return; // Bounded journal copy, not a second display event.
+        if (ui && kind == "reasoning_summary") {
+            if (!preview_shown && thinking_display != "off" && summary_preview.size() < 1024) {
+                summary_preview += event.at("text").get_ref<const std::string&>().substr(0,1024);
+                show_summary(summary_preview,false);
+            }
+            return;
+        }
         if (kind == "tool_output" && !a.json) {
             if (ui) footer.tool_output(event.at("text").get_ref<const std::string&>());
             return;
@@ -1217,12 +1234,13 @@ int run(Args& a, std::string& id) {
                 footer.show(prompt,"Thinking",true);
             }
             operation.clear();
-            summary_text.clear(); summary_title.clear();
+            summary_preview.clear(); preview_shown = false;
             afterTools = false;
             auto started = std::chrono::steady_clock::now();
             Result result;
             while_working([&] {
                 if (ui) cfg.opts.take_steering = [&] { return editor.take_steering(footer); };
+                cfg.opts.detailed_summary = thinking_display == "full";
                 result = submit(cfg.opts, a.task, *store, *provider, *shell, interrupts.token(), emit,
                     [&](std::string_view text) {
                         turn.replied = !text.empty();

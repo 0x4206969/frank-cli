@@ -208,22 +208,77 @@ void Stream::line() {
     }
 }
 
+// A provider can stream just a heading, then send the complete public text
+// on text.done, part.done, or a reasoning item's summary array. These are
+// snapshots of the same part, not additional deltas. Never read content or
+// encrypted_content as a summary.
+void Stream::Summary::confirm(std::string snapshot) {
+    // A longer snapshot can extend the preview, but unrelated text is not
+    // a continuation. A corrected completed value supersedes a partial delta.
+    if (!snapshot.empty() && (snapshot.starts_with(text) || (!complete && !text.starts_with(snapshot))))
+        text = std::move(snapshot);
+    complete = true;
+}
+
+void Stream::Summaries::collect(const Json& item) {
+    auto list = item.find("summary");
+    if (list == item.end() || !list->is_array()) return;
+    for (size_t i = 0; i < list->size(); ++i) {
+        const auto& part = list->at(i);
+        if (field(part, "type") == "summary_text") parts[i].confirm(field(part, "text"));
+    }
+}
+
+Stream::Summaries Stream::take_summaries(const Json& item, size_t position) {
+    if (!emit_ || field(item, "type") != "reasoning") return {};
+    auto id = field(item, "id");
+    Summaries result;
+    auto pending = pending_.extract(position);
+    if (pending && (pending.mapped().id.empty() || id.empty() || pending.mapped().id == id))
+        result = std::move(pending.mapped());
+    if (!id.empty()) result.id = std::move(id);
+    result.collect(item);
+    return result;
+}
+
+void Stream::summary_event(const Json& packet, std::string_view kind) {
+    if (!emit_) return;
+    auto index = [&](const char* key, size_t fallback) {
+        auto n = packet.find(key);
+        return n != packet.end() && n->is_number_unsigned() ? n->get<size_t>() : fallback;
+    };
+    const auto output = index("output_index", items_.size());
+    auto& group = pending_[output];
+    const auto id = field(packet, "item_id");
+    if (!id.empty()) {
+        if (!group.id.empty() && group.id != id) group = {};
+        group.id = id;
+    }
+    const auto part = index("summary_index", group.next);
+    auto& summary = group.parts[part];
+    if (kind == "response.reasoning_summary_text.delta") {
+        if (summary.complete) return;
+        auto delta = field(packet, "delta");
+        if (delta.empty()) return;
+        summary.text += delta;
+        summary_open_ = true;
+        emit_({{"type", "reasoning_summary"}, {"text", delta}});
+    } else if (kind == "response.reasoning_summary_text.done") {
+        summary.confirm(field(packet, "text"));
+    } else if (kind == "response.reasoning_summary_part.done") {
+        auto p = packet.find("part");
+        if (p == packet.end()) summary.confirm({}); // Older streams only mark completion.
+        else if (field(*p, "type") == "summary_text") summary.confirm(field(*p, "text"));
+        group.next = part + 1;
+    }
+}
+
 void Stream::dispatch() {
     if (data_ == "[DONE]") throw StreamFailure("Stream ended without a final response.");
     auto packet = Json::parse(data_, nullptr, false);
     if (!packet.is_object()) malformed();
     auto kind = field(packet, "type");
     if (kind.empty()) kind = event_;
-    // Only Microsoft-style completed public parts are journaled. Buffer them
-    // per attempt; a failed connection must never publish a partial summary.
-    if (kind == "response.reasoning_summary_part.done") {
-        if (!summary_.empty()) completed_summaries_.push_back(std::move(summary_));
-        summary_.clear();
-        summary_chars_ = 0;
-    } else if (kind == "response.reasoning_summary_part.added") {
-        summary_.clear();
-        summary_chars_ = 0;
-    }
     if (summary_open_ && (kind == "response.reasoning_summary_part.done" ||
         kind == "response.reasoning_summary_part.added" || kind == "response.output_text.delta" ||
         kind == "response.output_item.done" || kind == "response.completed" || kind == "response.incomplete")) {
@@ -234,17 +289,9 @@ void Stream::dispatch() {
         auto error = packet.contains("error") && packet.at("error").is_object() ? packet.at("error") : packet;
         if (packet.contains("code") && packet.at("code").is_string()) error["code"] = packet.at("code");
         stream_failed(error);
-    } else if (kind == "response.reasoning_summary_text.delta" && packet.contains("delta") && packet.at("delta").is_string()) {
-        summary_open_ = true;
-        // Upstream slices summary[:20000] by Unicode code point, not byte.
-        for (unsigned char byte : packet.at("delta").get_ref<const std::string&>()) {
-            if ((byte & 0xc0) != 0x80) {
-                if (summary_chars_ == 20000) break;
-                ++summary_chars_;
-            }
-            summary_ += static_cast<char>(byte);
-        }
-        if (emit_) emit_({{"type", "reasoning_summary"}, {"text",packet.at("delta")}});
+    } else if (kind == "response.reasoning_summary_text.delta" ||
+               kind == "response.reasoning_summary_text.done" || kind == "response.reasoning_summary_part.done") {
+        summary_event(packet, kind);
     } else if (kind == "response.output_text.delta") {
         if (!packet.contains("delta") || !packet.at("delta").is_string()) malformed();
         if (emit_) emit_({{"type", "text"}, {"text", packet.at("delta")}});
@@ -258,17 +305,24 @@ void Stream::dispatch() {
         const auto position = indexed ? index->get<size_t>() : items_.size();
         auto item = std::move(packet.at("item"));
         refusal_ |= refusal_item(item);
+        auto summaries = take_summaries(item, position);
         // Microsoft FreeHand #570: a replay replaces its indexed item in
         // this stream, never another call or an unindexed neighbor.
         if (indexed) {
             auto [first,last] = items_.equal_range(position);
             for (; first != last; ++first) {
                 if (!first->second.indexed) continue;
-                first->second.value = std::move(item);
+                // An exact duplicate must not discard a richer text.done snapshot.
+                if (first->second.value == item) {
+                    for (auto& [part, snapshot] : summaries.parts)
+                        if (snapshot.complete) first->second.summaries.parts[part].confirm(std::move(snapshot.text));
+                } else {
+                    first->second = Item{true, std::move(item), std::move(summaries)};
+                }
                 return;
             }
         }
-        items_.emplace(position,Item{indexed,std::move(item)});
+        items_.emplace(position,Item{indexed, std::move(item), std::move(summaries)});
     } else if (kind == "response.completed" || kind == "response.incomplete" || kind == "response.failed") {
         if (!packet.contains("response") || !packet.at("response").is_object()) malformed();
         auto response = std::move(packet.at("response"));
@@ -279,7 +333,21 @@ void Stream::dispatch() {
         if (!items_.empty()) {
             if (response.contains("output") && !response.at("output").is_null()) {
                 validate(response);
-                for (const auto& item : response.at("output")) refusal_ |= refusal_item(item);
+                const auto& final = response.at("output");
+                for (size_t i = 0; i < final.size(); ++i) {
+                    refusal_ |= refusal_item(final.at(i));
+                    // A stale final list must never resurrect a superseded item.
+                    if (!emit_ || field(final.at(i), "type") != "reasoning") continue;
+                    const auto id = field(final.at(i), "id");
+                    auto [first,last] = items_.equal_range(i);
+                    for (; first != last; ++first) {
+                        auto& accepted = first->second;
+                        if (field(accepted.value, "type") == "reasoning" && accepted.summaries.id == id) {
+                            accepted.summaries.collect(final.at(i));
+                            break;
+                        }
+                    }
+                }
             }
             auto& output = response["output"] = Json::array();
             for (auto& pair : items_) output.push_back(std::move(pair.second.value));
@@ -292,11 +360,40 @@ void Stream::dispatch() {
     }
 }
 
+Json Stream::finish_json(std::string_view body) {
+    result_ = decode_json(body);
+    return finish();
+}
+
+// Previews are transient. Publish one confirmed part per successful attempt,
+// keeping the journal's 20,000-code-point limit separate from display.
+void Stream::publish(const Summaries& summaries) const {
+    for (const auto& [index, part] : summaries.parts) {
+        if (!part.complete || part.text.empty()) continue;
+        emit_({{"type", "reasoning_summary_complete"}, {"text", part.text}});
+        size_t bytes = 0, chars = 0;
+        for (unsigned char byte : part.text) {
+            if ((byte & 0xc0) != 0x80 && ++chars > 20000) break;
+            ++bytes;
+        }
+        emit_({{"type", "reasoning"}, {"text", part.text.substr(0, bytes)}});
+    }
+}
+
 Json Stream::finish() {
     if (result_.is_null()) throw StreamFailure("Stream interrupted before its final response.");
-    if (emit_) for (const auto& text : completed_summaries_)
-        emit_({{"type","reasoning"},{"text",text}});
-    completed_summaries_.clear();
+    if (emit_) {
+        if (items_.empty()) {
+            const auto& output = result_.at("output");
+            for (size_t i = 0; i < output.size(); ++i) publish(take_summaries(output.at(i), i));
+        } else {
+            for (const auto& [position, item] : items_) publish(item.summaries);
+        }
+        // Some providers emit standalone completed parts without a reasoning
+        // output item. A late event for a replaced ID is not a standalone part.
+        for (const auto& [position, group] : pending_)
+            if (group.id.empty() || !items_.contains(position)) publish(group);
+    }
     return std::move(result_);
 }
 
@@ -359,7 +456,7 @@ public:
                 if (reply.status == 200 && api_ != "responses")
                     return wire::response(api_, Json::parse(buffered));
                 if (reply.status == 200)
-                    return reply.json ? decode_json(buffered) : stream.finish();
+                    return reply.json ? stream.finish_json(buffered) : stream.finish();
 
                 auto payload = Json::parse(buffered, nullptr, false);
                 const auto& error = payload.contains("error") ? payload.at("error") : payload;

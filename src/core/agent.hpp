@@ -29,6 +29,7 @@ struct Options {
     std::optional<std::chrono::steady_clock::time_point> paper_start;
     int64_t control_window = 0; // Appendix E: headless Responses-only ablation.
     bool interactive = false;
+    bool detailed_summary = false;
     bool chatgpt = false;
     std::string thinking = "high";
     ContextPolicy context;
