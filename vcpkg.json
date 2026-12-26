@@ -1,6 +1,6 @@
 {
   "name": "frank-cli",
-  "version-string": "0.6.1",
+  "version-string": "1.0.0-rc.1",
   "builtin-baseline": "9818f30a97c7d9a6e00fc86708cd065773d16ec8",
   "dependencies": [ "nlohmann-json" ],
   "features": {

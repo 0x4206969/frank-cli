@@ -299,7 +299,8 @@ bool confirm_trust(const fs::path& home, const fs::path& cwd) {
     return true;
 }
 
-constexpr auto commands = R"(  /model [ID]           Choose a model; /model default clears the override
+constexpr auto commands = R"(  /mouse [on|off]       Click controls in the composer, live dock and viewer (per project)
+  /model [ID]           Choose a model; /model default clears the override
   /thinking [titles|full|off]  Show titles, request detailed provider summaries, or hide them
   /effort [LEVEL]       default, none, minimal, low, medium, high, xhigh (also /thinking LEVEL)
   /persist on|off       Remember this project's session across launches
@@ -524,6 +525,7 @@ int run(Args& a, std::string& id) {
     prompt.outcome = "● Ready";
     std::string operation;
     Json prefs = a.interactive ? project_preferences(a, cwd) : Json::object();
+    if (prefs.contains("mouse")) editor.mouse = prefs.at("mouse").get<bool>() ? MouseMode::on : MouseMode::off;
     theme = prefs.value("theme","default");
     if (ui && theme == "default") theme = "titanium";
     style.theme(theme);
@@ -565,9 +567,12 @@ int run(Args& a, std::string& id) {
             return label;
         } catch (const std::exception&) { return {}; }
     };
+    auto viewer = [&](const std::string& title, const std::vector<std::string>& rows, int selected) {
+        return browse(title,rows,selected,interrupts.token(),editor.mouse);
+    };
     auto choose = [&](const std::vector<std::string>& choices, const std::string& title) {
         if (!ui) return pick(choices,title);
-        int selected = browse(title,choices,0,interrupts.token());
+        int selected = viewer(title,choices,0);
         return selected < 0 ? std::string{} : choices[selected];
     };
     std::string branch;
@@ -595,12 +600,14 @@ int run(Args& a, std::string& id) {
         }
     };
     bool advance_queue = false;
+    std::string thinking_display = prefs.value("show_thinking","titles");
     auto read_prompt = [&] {
         branch = branch_label();
         auto display = store ? DisplaySettings{cfg.opts.model, cfg.opts.thinking, cfg.opts.chatgpt} : display_settings(a);
         bool resuming = !store && (a.cont || !a.resume.empty());
         prompt.model = resuming ? a.flags.value("model", "session model") : display.model;
         prompt.effort = display.thinking;
+        prompt.summaries = thinking_display;
         prompt.branch = branch;
         prompt.mode = resuming ? "resume" : "";
         if (persistent) prompt.mode += " persist";
@@ -668,7 +675,6 @@ int run(Args& a, std::string& id) {
     std::string timing_mode = prefs.value("timing_mode", ui ? "off" : "brief");
     // Display only provider-supplied public summaries. Never interpret opaque
     // reasoning items, append display text to the transcript, or change effort.
-    std::string thinking_display = prefs.value("show_thinking","titles");
     bool streaming = false, log_warning = false;
     std::string deferred;
     std::string summary_preview;
@@ -907,7 +913,7 @@ int run(Args& a, std::string& id) {
                         auto entries = sessions(a.home,cwd);
                         for (auto& entry : entries) rows.push_back(entry.id + "  " + excerpt(read_file(entry.dir / "task.md"),120));
                         if (rows.empty()) { write("No saved sessions.\n"); continue; }
-                        auto i = browse("Resume session",rows,0,interrupts.token());
+                        auto i = viewer("Resume session",rows,0);
                         if (i < 0) continue;
                         cmd = "/resume"; arg = entries[i].id;
                     } else if (arg == "diff") {
@@ -916,11 +922,11 @@ int run(Args& a, std::string& id) {
                         for (auto& ch : changes) rows.push_back(std::string(1,ch.kind()) + "  " + ch.name);
                         if (rows.empty()) { write("No changes.\n"); continue; }
                         int i = 0;
-                        while ((i = browse("Changes",rows,i,interrupts.token())) >= 0) {
+                        while ((i = viewer("Changes",rows,i)) >= 0) {
                             auto& ch = changes[i];
                             auto d = line_diff(ws.contents(ch.before),ws.contents(ch.after));
                             if (d.lines.empty()) d.lines.push_back(d.note);
-                            browse(ch.name,d.lines,0,interrupts.token());
+                            viewer(ch.name,d.lines,0);
                         }
                         continue;
                     } else {
@@ -937,7 +943,7 @@ int run(Args& a, std::string& id) {
                             }
                         } else throw std::invalid_argument("Use /browse [sessions|diff|tools].");
                         if (rows.empty()) write("Nothing to view.\n");
-                        else browse(arg.empty() ? "Conversation" : "Last tool",rows,static_cast<int>(rows.size()-1),interrupts.token());
+                        else viewer(arg.empty() ? "Conversation" : "Last tool",rows,static_cast<int>(rows.size()-1));
                         continue;
                     }
                 }
@@ -1135,6 +1141,18 @@ int run(Args& a, std::string& id) {
                         save_preferences(a, cwd, prefs);
                     } else if (!arg.empty()) throw std::invalid_argument("Use /persist on or /persist off.");
                     write(std::string("Project persistence: ") + (persistent ? "on" : "off") + " (/persist on|off)\n", true);
+                    continue;
+                }
+                if (cmd == "/mouse") {
+                    if (!arg.empty()) {
+                        if (arg != "on" && arg != "off") throw std::invalid_argument("Use /mouse on or /mouse off.");
+                        prefs["mouse"] = arg == "on";
+                        save_preferences(a,cwd,prefs);
+                        editor.mouse = arg == "on" ? MouseMode::on : MouseMode::off;
+                    }
+                    write(editor.mouse == MouseMode::on
+                        ? "Mouse: on · Shift+drag to select in Windows Terminal · /mouse off to release.\n"
+                        : "Mouse clicks: off · /mouse on to enable.\n",true,Ink::accent);
                     continue;
                 }
                 if (cmd == "/thinking" && !valid_thinking(arg)) {

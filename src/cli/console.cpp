@@ -37,7 +37,7 @@ constexpr Command commands[] = {
     {L"/thinking", L"Reasoning summaries"}, {L"/effort", L"Set reasoning effort"}, {L"/context", L"Working context"},
     {L"/history", L"Saved exchanges"}, {L"/handoff", L"Prepare a handoff"},
     {L"/restart", L"Restart Frank"}, {L"/update", L"Manage local builds"},
-    {L"/memory", L"Project notes"},
+    {L"/memory", L"Project notes"}, {L"/mouse", L"Click controls · /mouse on or off"},
     {L"/browse", L"Browse the conversation"}, {L"/theme", L"Terminal colors"},
     {L"/resume", L"Continue a session"}, {L"/sessions", L"List sessions"},
     {L"/login", L"Sign in"}, {L"/logout", L"Sign out"}, {L"/new", L"New session"},
@@ -96,11 +96,13 @@ std::wstring clean(std::wstring_view s) {
     for (auto& ch : result) if (ch < 32 || (ch >= 127 && ch < 160)) ch = L' ';
     return result;
 }
+} // namespace
 int cells(wchar_t c) {
     if (IS_LOW_SURROGATE(c)) return 0;
     return IS_HIGH_SURROGATE(c) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
         || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff01 && c <= 0xff60) ? 2 : 1;
 }
+namespace {
 int width(std::wstring_view s) {
     int n = 0;
     for (auto c : s) n += cells(c);
@@ -136,10 +138,73 @@ struct Row {
     void pad(int reserve = 0) {
         if (left > reserve) { data.append(left-reserve,L' '); left = reserve; }
     }
+    // Fill the gap, never part of a shortcut or button. No extra cells
+    // when the label and the actions already use the available width.
+    void rule(const Palette& p, int reserve = 0, bool leading = true) {
+        int before = leading ? 2 : 0, after = reserve ? 2 : 0;
+        int length = left-before-after-reserve;
+        if (length < 4) return;
+        data.append(before,L' ');
+        tint(p.rule);
+        data.append(length,L'─');
+        left = reserve+after;
+    }
+    void shortcuts(const Palette& p, std::initializer_list<std::wstring_view> choices,
+                   bool leading = true) {
+        std::wstring_view hint;
+        for (auto choice : choices) {
+            if (width(choice)+2 <= left) { hint = choice; break; }
+        }
+        int n = width(hint);
+        rule(p,n,leading);
+        pad(n);
+        while (!hint.empty()) {
+            auto end = hint.find(L" · ");
+            auto part = hint.substr(0,end);
+            auto key = part.find(L' ');
+            add(p.accent,part.substr(0,key));
+            if (key != part.npos) add(p.muted,part.substr(key));
+            if (end == hint.npos) break;
+            add(p.rule,L" · ");
+            hint.remove_prefix(end+3);
+        }
+    }
     void end(bool newline = true) {
         tint(L"\033[0m");
         if (newline) data += L'\n';
         print(data);
+    }
+};
+// The roomier dock keeps the same draft baseline while work streams.
+// Short windows give those rows back to the transcript and completion list.
+bool roomy(int columns, int height) { return columns >= 52 && height >= 18; }
+constexpr std::wstring_view editHint = L"Enter send · Shift+Enter newline";
+constexpr std::wstring_view workHint = L"Enter steer · Ctrl+Q queue";
+constexpr std::wstring_view workPlaceholder = L"› Steer Frank or queue a follow-up…";
+
+// Register only complete, visible buttons, using the same cell budget as Row.
+// First choice sits at the right edge; optional controls drop on narrow screens.
+struct Buttons {
+    struct Button { Action action; std::wstring_view label; };
+    int limit, used = 0;
+    std::vector<Button> items;
+    explicit Buttons(int available) : limit(available) {}
+    void add(Action action, std::wstring_view label) {
+        int n = width(label) + (items.empty() ? 0 : 1);
+        if (used+n <= limit) { items.push_back({action,label}); used += n; }
+    }
+    void draw(Row& row, int w, int y, const Palette& p, MouseMap& controls) const {
+        if (!used) return;
+        row.pad(used);
+        for (auto it = items.rbegin(); it != items.rend(); ++it) {
+            int x = w-row.left;
+            bool hot = controls.hot({it->action});
+            if (hot) row.tint(L"\033[7m");
+            row.add(it->action == Action::stop ? p.error : p.accent,it->label);
+            if (hot) row.tint(L"\033[27m");
+            controls.add(y,x,w-row.left,{it->action});
+            if (row.left) row.add(p.text,L" ");
+        }
     }
 };
 // Frank's sunglasses portrait. Each terminal cell holds two vertical pixels.
@@ -183,7 +248,7 @@ void portrait(Row& row, int y) {
     row.tint(L"\033[0m");
     row.left -= static_cast<int>(top.size());
 }
-void metadata(Row& meta, const PromptStatus& status, const Palette& p) {
+void metadata(Row& meta, const PromptStatus& status, const Palette& p, MouseMap* controls = nullptr, int y = 0) {
     int w = meta.left;
     // The threshold is user-configured, not the model's context limit.
     std::wstring context;
@@ -202,10 +267,29 @@ void metadata(Row& meta, const PromptStatus& status, const Palette& p) {
         meta.add(p.muted,prefix);
         meta.clipped(ink,name,reserve);
     };
-    field(p.accent,L" ",status.model);
-    field(p.muted,L" · ",status.effort);
-    if (w > 55) field(p.text,L"  │  ",status.project);
-    field(p.success,L"  ⎇ ",status.branch);
+    if (controls) {
+        auto picker = [&](Action action, const std::string& value, int limit) {
+            int room = std::min(limit,meta.left-reserve-3);
+            if (room < 3) return;
+            int x = w-meta.left+1;
+            meta.add(p.muted,L" ");
+            if (controls->hot({action})) meta.tint(L"\033[7m");
+            meta.add(p.accent,L"[");
+            meta.clipped(p.accent,widen(value),meta.left-room);
+            meta.add(p.accent,L"]");
+            meta.tint(L"\033[27m");
+            controls->add(y,x,w-meta.left,{action});
+        };
+        picker(Action::model,status.model.empty() ? "Model" : status.model,24);
+        picker(Action::effort,status.effort.empty() ? "Effort" : status.effort,10);
+        picker(Action::thinking,"Thinking: " + status.summaries,16);
+    } else {
+        field(p.accent,L" ",status.model);
+        field(p.muted,L" · ",status.effort);
+    }
+    bool project = w > 55 && !status.project.empty();
+    if (project) field(p.text,L"  │  ",status.project);
+    field(p.success,project ? L"  /  " : L"  │  ",status.branch);
     field(p.mark,L"  │ ",status.mode);
     meta.right(p.muted,context);
 }
@@ -494,21 +578,30 @@ void ConsoleStyle::header(const std::string& project, std::string_view version, 
         info.add(p.rule,L"  /  ");
         info.clipped(p.accent,widen(project));
     }
-    auto& links = rows[projectLine+1];
+    auto& account = rows[projectLine+1];
     auto label = widen(connection);
-    if (width(label) <= links.left) links.add(p.muted,label);
-    else links.add(p.muted,label.ends_with(L"/login") ? L"/login" : L"/status");
+    std::wstring_view action = label.ends_with(L"/login") ? L"/login" : L"/status";
+    if (width(label) <= account.left && label.ends_with(action))
+        account.add(p.muted,label.substr(0,label.size()-action.size()));
+    account.add(p.accent,action);
     for (auto& row : rows) row.end();
 
     if (art && h >= 18 && w >= 50) {
+        // Static launch points, not buttons: keep terminal selection free.
         print(L"\n");
-        Row tip(styled(),w);
-        constexpr std::wstring_view lead = L"Tip  ", body = L"Review Frank’s latest changes with ", action = L"/diff";
-        tip.pad((w+width(lead)+width(body)+width(action)+1)/2);
-        tip.add(p.mark,lead);
-        tip.add(p.muted,body);
-        tip.add(p.accent,action);
-        tip.end();
+        Row links(styled(),w);
+        auto link = [&](std::wstring_view key, std::wstring_view description) {
+            std::wstring_view gap = links.data.empty() ? L"" : L"    ·    ";
+            if (links.left < width(gap)+width(key)+width(description)) return;
+            links.add(p.rule,gap);
+            links.add(p.accent,key);
+            links.add(p.muted,description);
+        };
+        link(L"/help",L"  Commands");
+        link(L"/browse",L"  Conversation");
+        link(L"/theme",L"  Colors");
+        links.data.insert(0,links.left/2,L' ');
+        links.end();
     }
 }
 void ConsoleStyle::operation(const std::string& name, const std::string& result) const {
@@ -605,6 +698,7 @@ Footer::Footer(bool enabled, bool color) : enabled_(enabled), color_(color) {
 Footer::~Footer() { hide(); }
 
 void Footer::erase() {
+    controls_.reset();
     if (row_ < 0) return;
     CONSOLE_SCREEN_BUFFER_INFO info{};
     if (GetConsoleScreenBufferInfo(output(),&info)) {
@@ -617,7 +711,7 @@ void Footer::erase() {
     row_ = bottom_ = -1;
 }
 
-// Views into the bounded shell preview. Both docks render these as plain
+// Views into the bounded shell preview. Render these as plain
 // text through Row, never as terminal instructions or transcript entries.
 static std::vector<std::wstring_view> tail_lines(std::wstring_view value, int limit) {
     std::vector<std::wstring_view> lines;
@@ -638,7 +732,9 @@ void Footer::paint(bool force) {
     if (!GetConsoleScreenBufferInfo(output(),&info)) return;
     int h = info.srWindow.Bottom-info.srWindow.Top+1;
     if (h < 2 || info.dwCursorPosition.Y > info.srWindow.Bottom || info.dwCursorPosition.Y < info.srWindow.Top) return;
-    int rows = h >= 3 ? 2 : 1;
+    int w = info.srWindow.Right-info.srWindow.Left+1;
+    bool divided = roomy(w-1,h);
+    int rows = divided ? 4 : h >= 3 ? 2 : 1;
     std::vector<std::wstring_view> outputLines;
     if (peek_ && h >= 4) {
         outputLines = tail_lines(toolOutput_,std::min(3,h-3));
@@ -646,7 +742,6 @@ void Footer::paint(bool force) {
     }
     int offset = static_cast<int>(outputLines.size());
     rows += offset;
-    int w = info.srWindow.Right-info.srWindow.Left+1;
     int top = info.srWindow.Bottom-rows+1;
     bool moved = row_ != top || bottom_ != info.srWindow.Bottom || width_ != info.dwSize.X;
     bool timed = busy_ || status_.turnStart != std::chrono::steady_clock::time_point{};
@@ -686,22 +781,58 @@ void Footer::paint(bool force) {
         activity.add(L"",std::format(L" {} {:.1f}s  ",L"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[frame_++ % 10],elapsed.count()));
     } else activity.add(L"",L" · ");
     if (queued_) activity.add(L"",std::format(L"{} queued  ",queued_));
-    std::wstring_view hint = L"Ctrl+C stop";
-    if (runningTool_ && activity.left >= 42) hint = peek_ ? L"Ctrl+O hide · Ctrl+C stop" : L"Ctrl+O output · Ctrl+C stop";
-    if (!preview_.empty() && activity.left >= 38)
-        hint = command_ ? L"Enter when idle · Ctrl+C stop" : activity.left >= 54 ?
-            L"Enter steer · Ctrl+Q queue · ↑ recall" : L"Enter steer · Ctrl+Q queue";
-    activity.clipped(L"",label_,w >= 36 ? width(hint)+2 : 0);
-    activity.right(L"",hint);
+    if (mouse_) {
+        controls_.begin(info);
+        Buttons buttons(activity.left-2);
+        buttons.add(Action::stop,L"[Stop]");
+        if (runningTool_ && h >= 4) buttons.add(Action::output,peek_ ? L"[Hide]" : L"[Output]");
+        if (!preview_.empty() && !command_) {
+            buttons.add(Action::queue,L"[Queue]");
+            buttons.add(Action::steer,L"[Steer]");
+        }
+        activity.clipped(L"",label_,buttons.used+1);
+        // WriteConsoleOutputW indexes CHAR_INFO, not the display width of
+        // the tool label. Pin the ASCII buttons to their registered cells.
+        if (buttons.used) {
+            if (divided) activity.rule(titanium,buttons.used);
+            activity.data.resize(w-1-buttons.used,L' ');
+            activity.left = buttons.used;
+            buttons.draw(activity,w-1,top+offset,titanium,controls_);
+        }
+    } else {
+        std::wstring_view hint = L"Ctrl+C stop";
+        if (runningTool_ && activity.left >= 42) hint = peek_ ? L"Ctrl+O hide · Ctrl+C stop" : L"Ctrl+O output · Ctrl+C stop";
+        if (!divided && !preview_.empty() && activity.left >= 38)
+            hint = command_ ? L"Enter when idle · Ctrl+C stop" : activity.left >= 54 ?
+                L"Enter steer · Ctrl+Q queue · ↑ recall" : L"Enter steer · Ctrl+Q queue";
+        activity.clipped(L"",label_,w >= 36 ? width(hint)+2 : 0);
+        if (divided) activity.rule(titanium,width(hint));
+        activity.right(L"",hint);
+    }
     line(offset,activity.data);
-    if (rows-offset == 2) {
+    if (mouse_ && color_) {
+        if (auto hot = controls_.highlight()) {
+            for (int x = hot->left; x < hot->end; ++x) cells[offset*w+x].Attributes |= COMMON_LVB_REVERSE_VIDEO;
+        }
+    }
+    if (divided) {
+        Row draft(false,w-1), lower(false,w-1);
+        draft.clipped(L"",preview_.empty() ? workPlaceholder : preview_);
+        line(offset+1,draft.data);
+        if (command_) lower.shortcuts(titanium,{L"Enter when idle · Esc clear"},false);
+        else if (queued_) lower.shortcuts(titanium,{L"Enter steer · Ctrl+Q queue · ↑ recall",workHint},false);
+        else lower.shortcuts(titanium,{workHint},false);
+        line(offset+2,lower.data);
+    }
+    if (rows-offset >= 2) {
         Row meta(false,w-1);
-        if (preview_.empty()) metadata(meta,status_,titanium);
+        if (divided || preview_.empty()) metadata(meta,status_,titanium);
         else meta.clipped(L"",preview_);
-        line(offset+1,meta.data);
+        line(rows-1,meta.data);
     }
     SMALL_RECT rect{0,static_cast<short>(top),static_cast<short>(w-1),info.srWindow.Bottom};
-    WriteConsoleOutputW(output(),cells.data(),{static_cast<short>(w),static_cast<short>(rows)},{0,0},&rect);
+    if (!WriteConsoleOutputW(output(),cells.data(),{static_cast<short>(w),static_cast<short>(rows)},{0,0},&rect))
+        controls_.reset();
 }
 
 void Footer::hide() {
@@ -763,10 +894,28 @@ void Footer::toggle_preview() {
     peek_ = !peek_;
     paint(true);
 }
+void Footer::mouse(bool enabled) {
+    std::lock_guard lock(mutex_);
+    mouse_ = enabled;
+    controls_.reset();
+    if (enabled && row_ >= 0) paint(true);
+}
+Action Footer::point(const MOUSE_EVENT_RECORD& event) {
+    std::lock_guard lock(mutex_);
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (!mouse_ || row_ < 0 || !GetConsoleScreenBufferInfo(output(),&info) || !controls_.current(info)) {
+        controls_.reset();
+        return Action::none;
+    }
+    auto hit = controls_.handle(event);
+    if (hit.repaint && color_) paint(true);
+    return hit.click.action;
+}
 void Footer::show(const PromptStatus& status, const std::string& label, bool busy, bool tool) {
     if (!enabled_) return;
     std::lock_guard lock(mutex_);
     if (!busy && !busy_ && row_ >= 0) return;
+    controls_.reset();
     runningTool_ = tool;
     peek_ = false;
     toolOutput_.clear();
@@ -794,10 +943,13 @@ void Editor::while_working(Footer& footer, std::stop_source cancel, const std::f
     // Exactly one reader owns input. Join it before read() takes over, even
     // on errors. A paste already in progress must finish as a single edit.
     BracketedPaste bracketed;
+    MouseCapture capture(mouse == MouseMode::on);
+    if (capture.active) footer.mouse(true);
     struct Clear {
         Footer& footer;
-        ~Clear() { footer.preview({},0,0); }
-    } clear{footer};
+        bool mouse;
+        ~Clear() { footer.preview({},0,0); if (mouse) footer.mouse(false); }
+    } clear{footer,capture.active};
     if (!pending_.empty() || !queue_.empty()) footer.preview(pending_,caret_,queue_.size());
     std::unique_ptr<void,decltype(&CloseHandle)> wake(CreateEventW(nullptr,TRUE,FALSE,nullptr),CloseHandle);
     if (!wake) throw std::runtime_error("Cannot create console input event.");
@@ -809,6 +961,18 @@ void Editor::while_working(Footer& footer, std::stop_source cancel, const std::f
             INPUT_RECORD event{};
             DWORD n = 0;
             if (!ReadConsoleInputW(input,&event,1,&n) || !n) break;
+            if (capture.active && event.EventType == MOUSE_EVENT) {
+                auto action = footer.point(event.Event.MouseEvent);
+                if (action == Action::output) { footer.toggle_preview(); continue; }
+                if (action == Action::stop) { cancel.request_stop(); continue; }
+                if (action != Action::steer && action != Action::queue) continue;
+                // Route through the same command-draft and queue checks as Enter.
+                event = {};
+                event.EventType = KEY_EVENT;
+                event.Event.KeyEvent.bKeyDown = TRUE;
+                event.Event.KeyEvent.wVirtualKeyCode = VK_RETURN;
+                if (action == Action::queue) event.Event.KeyEvent.dwControlKeyState = LEFT_CTRL_PRESSED;
+            }
             if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
             const auto& key = event.Event.KeyEvent;
             auto ch = key.uChar.UnicodeChar;
@@ -882,6 +1046,8 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         }
         selected = 0;
     };
+    MouseCapture capture(!queued && mouse == MouseMode::on);
+    MouseMap controls;
     bool menuVisible = false;
     DraftLayout layout;
     int goal = -1;
@@ -991,9 +1157,9 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         matches = !searching && outputPreview.empty() && !dismissed && cursor == text.size() ? search_commands(text) : Matches{};
         size_t choices = searching ? hits.size() : matches.size();
         if (selected >= choices) selected = 0;
-        // Status and metadata flank the draft directly, with no border rows.
         bool details = h >= 3 && w >= 8;
-        int extras = details ? 2 : 0;
+        bool divided = roomy(w,h);
+        int extras = details ? 2+int(divided) : 0;
         int room = details ? std::min(h-extras-1,5) : 0;
         auto lines = tail_lines(outputPreview,room);
         int menu = outputPreview.empty() ? std::min(static_cast<int>(choices),room) : static_cast<int>(lines.size());
@@ -1020,8 +1186,10 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         firstRow = top;
         bottom = top+rows-1;
         auto heading = searching ? (hits.empty() ? std::wstring(L" No matching prompts") : L" Prompt history")
-                     : !outputPreview.empty() ? L" Last tool output" : outcome;
+                     : !outputPreview.empty() ? L" Last tool output"
+                     : outcome;
         marker = details ? heading.substr(0,w) : L"› ";
+        controls.begin(info);
         int y = top;
         // Submit the frame as one write. Explicit line endings retire old
         // soft-wrap flags, so a later expansion cannot merge adjacent rows.
@@ -1036,48 +1204,39 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
             state.add(searching || !outputPreview.empty() ? p.accent : status.failed ? p.error : p.success,heading);
             if (menu && choices) {
                 auto count = std::format(L"  {}/{}",selected+1,choices);
-                if (!searching && state.left >= width(count)+40) state.add(p.text,L"  Commands");
+                // Keep the task outcome visible even if a pending /command
+                // reopens suggestions as a queued task finishes.
+                if (menuVisible && state.left >= width(count)+40) state.add(p.text,L"  Commands");
                 if (state.left >= width(count)) state.add(p.muted,count);
             } else if (visible < layout.count()) {
                 auto position = std::format(L"  {}/{}",layout.line+1,layout.count());
                 if (width(position) <= state.left) state.add(p.muted,position);
             }
-            // Right-align the most useful complete hint that fits.
-            auto hints = [&](std::initializer_list<std::wstring_view> choices) {
-                for (auto hint : choices) {
-                    int n = width(hint);
-                    if (state.left < n+2) continue;
-                    // A quiet rule separates the transcript from the draft without
-                    // taking a row away from multiline editing or the command menu.
-                    if (color && state.left >= n+8) {
-                        state.add(p.rule,L"  ");
-                        state.add(p.rule,std::wstring(state.left-n-2,L'─'));
-                    }
-                    state.pad(n);
-                    // Color each shortcut independently of its description.
-                    while (!hint.empty()) {
-                        auto end = hint.find(L" · ");
-                        auto part = hint.substr(0,end);
-                        auto key = part.find(L' ');
-                        state.add(p.accent,part.substr(0,key));
-                        if (key != part.npos) state.add(p.muted,part.substr(key));
-                        if (end == hint.npos) break;
-                        state.add(p.muted,L" · ");
-                        hint.remove_prefix(end+3);
-                    }
-                    break;
+            if (capture.active) {
+                Buttons buttons(state.left-1);
+                if (searching || menu || !outputPreview.empty() || !cycle.empty()) {
+                    buttons.add(Action::close,L"[Close]");
+                    if (!outputPreview.empty() && !lastTool.empty()) buttons.add(Action::more,L"[More]");
+                } else {
+                    if (text.empty()) buttons.add(Action::commands,L"[Commands]");
+                    else if (!command_draft(text) && text.find_first_not_of(L" \t\n") != text.npos)
+                        buttons.add(Action::send,L"[Send]");
+                    if (!lastTool.empty()) buttons.add(Action::output,L"[Output]");
+                    if (status.followup) buttons.add(Action::changes,L"[Changes]");
+                    buttons.add(Action::history,L"[History]");
                 }
-            };
-            if (searching) hints({L"↑↓ select · Enter edit · Esc cancel",L"Enter edit · Esc cancel",L"Esc cancel"});
-            else if (!outputPreview.empty()) hints({L"Ctrl+O hide · /tools last for more",L"Ctrl+O hide"});
-            else if (menu) hints({L"↑↓ select · Tab complete · Esc close",L"Tab complete · Esc close",L"Tab · Esc close",L"Tab · Esc"});
-            else if (cycle.size() > 1) hints({L"Tab next · Enter run · Esc undo",L"Enter run · Esc undo",L"Esc undo"});
-            else if (!cycle.empty()) hints({L"Enter run · Esc undo",L"Esc undo"});
-            else if (text.empty() && !lastTool.empty()) hints({L"/ commands · Ctrl+R history · Ctrl+O output",
-                                                               L"/ commands · Ctrl+O output",L"/ commands"});
-            else if (text.empty()) hints({L"/ commands · Ctrl+R history · Shift+Enter newline",
-                                          L"/ commands · Ctrl+R history",L"/ commands"});
-            else if (!text.starts_with(L'/')) hints({L"Enter send · Shift+Enter newline",L"Shift+Enter newline"});
+                state.rule(p,buttons.used);
+                buttons.draw(state,w,y,p,controls);
+            } else if (searching) state.shortcuts(p,{L"↑↓ select · Enter edit · Esc cancel",L"Enter edit · Esc cancel",L"Esc cancel"});
+            else if (!outputPreview.empty()) state.shortcuts(p,{L"Ctrl+O hide · /tools last for more",L"Ctrl+O hide"});
+            else if (menu) state.shortcuts(p,{L"↑↓ select · Tab complete · Esc close",L"Tab complete · Esc close",L"Tab · Esc close",L"Tab · Esc"});
+            else if (cycle.size() > 1) state.shortcuts(p,{L"Tab next · Enter run · Esc undo",L"Enter run · Esc undo",L"Esc undo"});
+            else if (!cycle.empty()) state.shortcuts(p,{L"Enter run · Esc undo",L"Esc undo"});
+            else if (divided || text.empty()) {
+                if (!lastTool.empty()) state.shortcuts(p,{L"/ commands · Ctrl+R history · Ctrl+O output",L"/ commands · Ctrl+O output",L"/ commands"});
+                else state.shortcuts(p,{L"/ commands · Ctrl+R history",L"/ commands"});
+            } else if (!text.starts_with(L'/')) state.shortcuts(p,{editHint,L"Shift+Enter newline"});
+            else state.rule(p);
             paint(state);
             size_t start = menu && selected >= static_cast<size_t>(menu) ? selected+1-menu : 0;
             for (int i = 0; i < menu; ++i) {
@@ -1087,6 +1246,11 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
                     row.clipped(p.text,lines[i]);
                     paint(row);
                     continue;
+                }
+                Target target{Action::option,start+i};
+                if (capture.active) {
+                    controls.add(y,0,w,target);
+                    if (controls.hot(target)) row.tint(L"\033[7m");
                 }
                 bool active = start+i == selected;
                 row.add(p.mark,active ? L"→ " : L"  ");
@@ -1117,6 +1281,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         }
         int inputY = y+layout.line-firstLine;
         for (int i = firstLine; i < firstLine+visible; ++i) {
+            if (capture.active) controls.add(y,0,w,{Action::caret,static_cast<size_t>(i)});
             Row entry(color,w);
             entry.add(p.mark,i == firstLine ? L"› " : L"  ");
             auto view = layout.row(text,i);
@@ -1128,9 +1293,18 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
             } else entry.add(p.text,view);
             paint(entry);
         }
+        std::wstring_view hint;
+        if (!searching && !menu && outputPreview.empty() && cycle.empty())
+            hint = command_draft(text) ? L"Enter run · Esc clear" : editHint;
+        if (divided) {
+            Row lower(color,w);
+            lower.shortcuts(p,{hint},false);
+            paint(lower);
+        }
         if (details) {
             Row meta(color,w);
-            metadata(meta,status,p); paint(meta);
+            metadata(meta,status,p,capture.active && !searching ? &controls : nullptr,y);
+            paint(meta);
         }
         caretOffset = inputY-top;
         move(0,top);
@@ -1148,6 +1322,14 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
     };
     if (queued && !stop.stop_requested()) return submit();
     BracketedPaste bracketed;
+    auto inspect = [&](const char* command) -> std::string {
+        pending_ = std::move(text); caret_ = cursor;
+        CONSOLE_SCREEN_BUFFER_INFO info{};
+        if (GetConsoleScreenBufferInfo(output(),&info)) {
+            clear_rows(firstRow,bottom,info); move(0,anchor);
+        }
+        return command;
+    };
     draw(false);
     while (!stop.stop_requested()) {
         auto wait = WaitForSingleObject(input, 100);
@@ -1156,9 +1338,57 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         DWORD n;
         if (wait != WAIT_OBJECT_0 || !ReadConsoleInputW(input, &event, 1, &n)) break;
         if (event.EventType == WINDOW_BUFFER_SIZE_EVENT) {
-            draw(false,true); continue;
+            controls.cancel(); draw(false,true); continue;
+        }
+        if (capture.active && event.EventType == MOUSE_EVENT) {
+            CONSOLE_SCREEN_BUFFER_INFO info{};
+            if (!GetConsoleScreenBufferInfo(output(),&info)) continue;
+            if (!controls.current(info)) {
+                controls.cancel(); draw(false,true); continue; // ignore stale coordinates after reflow or scroll
+            }
+            const auto& m = event.Event.MouseEvent;
+            auto hit = controls.handle(m);
+            if (hit.twice) continue;
+            if (hit.scroll) {
+                auto count = searching ? hits.size() : matches.size();
+                if (count) {
+                    auto target = static_cast<int>(selected)+hit.scroll;
+                    selected = static_cast<size_t>(std::clamp(target,0,static_cast<int>(count)-1));
+                }
+                draw(false); continue;
+            }
+            // Picker actions are local slash commands, not submissions. Return
+            // to this draft (even mid-line) after selecting or cancelling.
+            KEY_EVENT_RECORD key{};
+            key.bKeyDown = TRUE;
+            key.wRepeatCount = 1;
+            switch (hit.click.action) {
+            case Action::model: return inspect("/model");
+            case Action::effort: return inspect("/effort");
+            case Action::thinking: return inspect("/thinking");
+            case Action::changes: return inspect("/browse diff");
+            case Action::more: return inspect("/browse tools");
+            case Action::caret:
+                cursor = layout.at(text,static_cast<int>(hit.click.index),std::max(0,m.dwMousePosition.X-2));
+                goal = -1; cycle.clear(); draw(false); continue;
+            case Action::option:
+                selected = hit.click.index;
+                key.wVirtualKeyCode = searching ? VK_RETURN : VK_TAB;
+                break;
+            case Action::commands: key.uChar.UnicodeChar = L'/'; break;
+            case Action::history: key.uChar.UnicodeChar = 18; break; // Ctrl+R
+            case Action::output: key.uChar.UnicodeChar = 15; break; // Ctrl+O
+            case Action::close: key.wVirtualKeyCode = VK_ESCAPE; break;
+            case Action::send: key.wVirtualKeyCode = VK_RETURN; break;
+            default:
+                if (hit.repaint) draw(false);
+                continue;
+            }
+            event.EventType = KEY_EVENT;
+            event.Event.KeyEvent = key;
         }
         if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
+        controls.cancel();
         const auto& key = event.Event.KeyEvent;
         wchar_t ch = key.uChar.UnicodeChar;
         if (!searching && shortcut(key,'O')) {

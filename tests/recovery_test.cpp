@@ -117,6 +117,72 @@ TEST_CASE_METHOD(Project,"Omissions are not deletions and later exclusions mask 
     CHECK(read_file(path) == "v2");
 }
 
+TEST_CASE_METHOD(Project,"Snapshots prune literal gitignored root directories without hiding nested source or files") {
+    atomic_write(cwd / ".gitignore","\xef\xbb\xbf" "captures/\r\n/output/\r\naccounts/\ncache/\n!cache/\n*.tmp\nlogs/*\nfile/\n");
+    for (auto name : {"Captures","output","accounts","cache","logs","src"}) ensure_dir(cwd / name);
+    ensure_dir(cwd / "src/captures");
+    for (auto name : {"Captures/session","output/render","accounts/profile"}) atomic_write(cwd / name,"private bytes");
+    for (auto name : {"cache/item","logs/notes","src/captures/file","file","draft.tmp"}) atomic_write(cwd / name,"covered");
+    auto ws = open();
+    auto before = ws.save("before");
+    auto files = ws.inventory(before.id);
+    CHECK(before.excluded == 3);
+    CHECK(files.size() == 6);
+    for (auto name : {"cache/item","logs/notes","src/captures/file","file","draft.tmp"}) CHECK(files.contains(name));
+    CHECK_FALSE(fs::exists(home / "workspaces" / digest(utf8(fs::canonical(cwd))) / "objects" / digest("private bytes")));
+    atomic_write(cwd / "Captures/session","new recording");
+    atomic_write(cwd / "src/captures/file","edited");
+    auto changes = ws.finish(before);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes.front().name == "src/captures/file");
+    REQUIRE(ws.undo(1,false,yes));
+    CHECK(read_file(cwd / "Captures/session") == "new recording");
+    CHECK(read_file(cwd / "src/captures/file") == "covered");
+}
+
+TEST_CASE_METHOD(Project,"Windows ignore files and later directory exclusions protect existing checkpoints") {
+    ensure_dir(cwd / "runs");
+    atomic_write(cwd / "runs/result","saved");
+    atomic_write(cwd / ".gitignore","");
+    auto ws = open();
+    auto original = ws.save();
+    for (auto name : {".gitignore",".frankignore",".fhwinignore"}) {
+        bool git = std::string_view(name) == ".gitignore";
+        atomic_write(cwd / name,git ? "runs/\r\n" : "\xef\xbb\xbf" "runs\r\n");
+        auto point = ws.save();
+        CHECK_FALSE(ws.inventory(original.id).contains("runs/result"));
+        CHECK_FALSE(ws.inventory(point.id).contains("runs/result"));
+        CHECK_THROWS(ws.restore_files(original.id,{"runs/result"},yes));
+        atomic_write(cwd / name,"");
+        atomic_write(cwd / "runs/result","independent");
+        CHECK_THROWS(ws.restore_files(point.id,{"runs/result"},yes));
+        CHECK(read_file(cwd / "runs/result") == "independent");
+    }
+}
+
+TEST_CASE_METHOD(Project,"Undo and restore of gitignore preserve newly visible and newly hidden files") {
+    ensure_dir(cwd / "captures");
+    auto recording = cwd / "captures/session";
+    atomic_write(recording,"old capture");
+    atomic_write(file,"before");
+    auto ws = open();
+    auto before = ws.save("before");
+    atomic_write(cwd / ".gitignore","captures/\n");
+    atomic_write(file,"after");
+    REQUIRE(ws.finish(before).size() == 2);
+    atomic_write(recording,"private edit");
+    REQUIRE(ws.undo(1,false,yes));
+    CHECK(read_file(recording) == "private edit");
+    CHECK(read_file(file) == "before");
+    CHECK_FALSE(fs::exists(cwd / ".gitignore"));
+    REQUIRE(ws.undo(1,true,yes));
+    CHECK(read_file(recording) == "private edit");
+    CHECK(read_file(file) == "after");
+    REQUIRE(ws.restore(before.id,yes));
+    CHECK(read_file(recording) == "private edit");
+    CHECK(read_file(file) == "before");
+}
+
 TEST_CASE_METHOD(Project,"Pre-manifest workspace indexes retain readable working files without inventing Git layers") {
     atomic_write(file,"original");
     auto p = open().save();

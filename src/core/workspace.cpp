@@ -31,21 +31,73 @@ bool exclude(const std::string& name, const Names& ignored) {
     return false;
 }
 
-Names exclusions(const fs::path& root) {
-    Names names;
+struct Exclusions {
+    Names names; // Frank ignore files: basenames at any depth.
+    Names root_dirs; // Literal directory rules from the root .gitignore only.
+    bool operator==(const Exclusions&) const = default;
+
+    bool under_ignored_root(const fs::path& rel) const {
+        return !root_dirs.empty() && rel.has_parent_path() && root_dirs.contains(lower(utf8(*rel.begin())));
+    }
+    bool hides(const fs::path& rel) const {
+        if (under_ignored_root(rel)) return true;
+        if (!names.empty()) for (auto& part : rel) if (names.contains(lower(utf8(part)))) return true;
+        return false;
+    }
+};
+
+// PowerShell can write a UTF-8 BOM. Do not silently miss the first exclusion.
+std::istringstream ignore_lines(const fs::path& file) {
+    auto text = read_file(file);
+    if (text.starts_with("\xef\xbb\xbf")) text.erase(0,3);
+    return std::istringstream(std::move(text));
+}
+
+// Only recognize explicit top-level directories, never turn a glob, file
+// pattern or nested rule into a project-wide basename exclusion.
+Names git_directories(const fs::path& file) {
+    Names dirs;
+    auto attr = GetFileAttributesW(file.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        fs::hard_link_count(file) != 1 || fs::file_size(file) > (1 << 20)) return dirs;
+    auto input = ignore_lines(file);
+    for (std::string line; std::getline(input,line);) {
+        while (line.ends_with('\r') || line.ends_with(' ')) line.pop_back();
+        if (line.empty() || line.front() == '#') continue;
+        bool include = line.front() == '!';
+        if (include) line.erase(0,1);
+        if (line.starts_with('/')) line.erase(0,1);
+        if (line.ends_with('/')) line.pop_back();
+        else if (!include) continue;
+        if (line.starts_with("**/") && include) line.erase(0,3);
+        if (line.empty() || line.find('/') != line.npos) continue;
+        if (line.find_first_of("\\*?[") != line.npos) {
+            // A negated wildcard might re-include any preceding directory.
+            if (include) dirs.clear();
+            continue;
+        }
+        if (include) dirs.erase(lower(line));
+        else dirs.insert(lower(line));
+    }
+    return dirs;
+}
+
+Exclusions exclusions(const fs::path& root) {
+    Exclusions ignored;
     for (auto name : {".frankignore", ".fhwinignore"}) {
         auto file = root / name;
         if (!fs::exists(file)) continue;
-        std::istringstream input(read_file(file));
+        auto input = ignore_lines(file);
         for (std::string line; std::getline(input, line);) {
             if (line.ends_with('\r')) line.pop_back();
             if (line.empty() || line[0] == '#') continue;
             if (line.find_first_of("/\\*?") != line.npos)
                 throw std::runtime_error("Use literal file or folder names in the ignore file, one per line.");
-            names.insert(lower(line));
+            ignored.names.insert(lower(line));
         }
     }
-    return names;
+    if (!ignored.names.contains(".gitignore")) ignored.root_dirs = git_directories(root / ".gitignore");
+    return ignored;
 }
 
 bool sensitive(std::string_view bytes) {
@@ -70,15 +122,16 @@ bool hash_ok(const std::string& key) {
 
 // Revalidate saved names even though they came from the private store. Reject
 // device/ADS names, traversal, Win32 normalization and ignored path components.
-fs::path checked_path(const std::string& name, const Names& ignored) {
+fs::path checked_path(const std::string& name, const Exclusions& ignored) {
     auto rel = fs::path(widen(name));
     if (rel.empty() || rel.has_root_path() || std::any_of(name.begin(),name.end(),[](unsigned char c){ return c < 32; }) || name.find_first_of("\\:<>\"|?*") != name.npos ||
         name.find('\0') != name.npos || utf8(rel) != name) throw std::runtime_error("Invalid snapshot path.");
+    if (ignored.under_ignored_root(rel)) throw std::runtime_error("Excluded snapshot path: " + name);
     for (auto& part : rel) {
         auto s = utf8(part);
         auto stem = lower(s.substr(0, s.find('.')));
         while (stem.ends_with(' ')) stem.pop_back();
-        if (s.empty() || s.ends_with('.') || s.ends_with(' ') || exclude(s, ignored) ||
+        if (s.empty() || s.ends_with('.') || s.ends_with(' ') || exclude(s, ignored.names) ||
             stem == "con" || stem == "aux" || stem == "prn" || stem == "nul" || stem == "conin$" || stem == "conout$" ||
             ((stem.starts_with("com") || stem.starts_with("lpt")) && stem.size() == 4 && isdigit((unsigned char)stem[3])))
             throw std::runtime_error("Unsafe or excluded snapshot path: " + name);
@@ -210,30 +263,51 @@ Workspace::Tree Workspace::scan() const {
     }
     auto ignored = exclusions(root_);
     Tree tree;
+    struct Usage { size_t bytes = 0, files = 0, excluded = 0; };
+    std::map<std::string,Usage> usage;
+    auto group = [&](const std::string& name) -> Usage& {
+        auto slash = name.find('/');
+        return usage[slash == name.npos ? "" : name.substr(0,slash)];
+    };
+    auto over_limit = [&](const std::string& limit, size_t Usage::*metric) {
+        auto largest = std::max_element(usage.begin(),usage.end(),[&](const auto& a, const auto& b) {
+            return a.second.*metric < b.second.*metric;
+        });
+        auto where = largest->first.empty() ? std::string("project root entries") : "folder '" + largest->first + "'";
+        throw std::runtime_error("Snapshot limit exceeded: " + limit + ". Largest contributor scanned so far: " + where +
+            ". Add generated file or folder names to .frankignore (one name per line), or run Frank in a smaller folder.");
+    };
     size_t total = 0;
     skipped_ = 0;
     omitted_.clear();
-    auto omit = [&](const fs::path& path) {
-        if (++skipped_ > snapshot_count_limit) throw std::runtime_error("Too many excluded entries.");
-        omitted_.insert(digest(lower(utf8(path.lexically_relative(root_)))));
+    auto omit = [&](const std::string& name) {
+        ++group(name).excluded;
+        if (++skipped_ > snapshot_count_limit) over_limit(std::to_string(snapshot_count_limit) + " excluded entries", &Usage::excluded);
+        omitted_.insert(digest(lower(name)));
     };
     for (fs::recursive_directory_iterator it(root_), end; it != end; ++it) {
         const auto& p = it->path();
         auto a = attributes(p);
         if (a == INVALID_FILE_ATTRIBUTES) throw std::runtime_error("Workspace changed while scanning.");
-        if (exclude(utf8(p.filename()), ignored) || (a & FILE_ATTRIBUTE_REPARSE_POINT)) {
-            it.disable_recursion_pending(); omit(p); continue;
+        auto leaf = utf8(p.filename());
+        if (exclude(leaf, ignored.names) || (a & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            (it.depth() == 0 && (a & FILE_ATTRIBUTE_DIRECTORY) && ignored.root_dirs.contains(lower(leaf)))) {
+            it.disable_recursion_pending(); omit(utf8(p.lexically_relative(root_))); continue;
         }
         if (a & FILE_ATTRIBUTE_DIRECTORY) continue;
         auto name = utf8(p.lexically_relative(root_));
         checked_path(name, ignored);
         auto size = fs::file_size(p);
-        if (size > snapshot_file_limit || fs::hard_link_count(p) != 1) { omit(p); continue; }
-        if ((total += size) > snapshot_total_limit || tree.size() >= snapshot_count_limit)
-            throw std::runtime_error("Snapshot limit exceeded. Add folder names to .frankignore.");
+        if (size > snapshot_file_limit || fs::hard_link_count(p) != 1) { omit(name); continue; }
+        auto& bucket = group(name);
+        bucket.bytes += size;
+        if ((total += size) > snapshot_total_limit)
+            over_limit(std::to_string(snapshot_total_limit >> 20) + " MiB total", &Usage::bytes);
         auto data = read_file(p);
         if (data.size() != size) throw std::runtime_error("Workspace changed while scanning.");
-        if (sensitive(data)) { omit(p); continue; }
+        if (sensitive(data)) { omit(name); continue; }
+        ++bucket.files;
+        if (tree.size() >= snapshot_count_limit) over_limit(std::to_string(snapshot_count_limit) + " files", &Usage::files);
         tree.emplace(name, put(data));
     }
     return tree;
@@ -265,11 +339,9 @@ bool blocked(const Names& omitted, const std::string& name) {
 }
 // Do not infer a creation/deletion when one side was outside coverage.
 // This also keeps an omitted file out of a future undo step.
-Changes covered(Changes changes, const Names& before, const Names& after, const Names& ignored = {}) {
+Changes covered(Changes changes, const Names& before, const Names& after, const Exclusions& ignored = {}) {
     std::erase_if(changes,[&](const Change& ch) {
-        if (!ignored.empty()) {
-            for (auto& part : fs::path(widen(ch.name))) if (ignored.contains(lower(utf8(part)))) return true;
-        }
+        if (ignored.hides(fs::path(widen(ch.name)))) return true;
         return (ch.before.empty() && blocked(before,ch.name)) || (ch.after.empty() && blocked(after,ch.name));
     });
     return changes;
@@ -353,9 +425,7 @@ Json Workspace::read_inventory(size_t i, Names* omitted) const {
     // current policy to every historical layer, including rename references.
     auto ignored = exclusions(root_);
     auto allowed = [&](const std::string& name) {
-        auto rel = checked_path(name,{});
-        for (auto& part : rel) if (ignored.contains(lower(utf8(part)))) return false;
-        return true;
+        return !ignored.hides(checked_path(name,{}));
     };
     for (auto it = files.begin(); it != files.end();) {
         if (!allowed(it.key())) { it = files.erase(it); continue; }
@@ -451,6 +521,10 @@ bool Workspace::restore(std::string_view prefix, const Confirm& confirm) {
     auto target = load(i);
     auto current = scan();
     auto skipped = omissions(i);
+    // Older checkpoints can predate today's directory exclusions. Never
+    // write into a directory outside the current recovery scope.
+    auto ignored = exclusions(root_);
+    std::erase_if(target,[&](const auto& entry) { return ignored.hides(fs::path(widen(entry.first))); });
     // An exclusion at capture is not evidence that the file didn't exist.
     for (auto& [name,key] : current)
         if (!target.contains(name) && blocked(skipped,name)) target[name] = key;
@@ -488,8 +562,24 @@ bool Workspace::apply(const Tree& from, const Tree& to, size_t cursor, bool rest
     size_t written = 0;
     try {
         for (auto& ch : changes) { replace(ch, false); ++written; }
-        if (scan() != to) throw std::runtime_error("Workspace changed while applying recovery.");
-        remember(to, restoring ? "restore" : cursor < cursor_ ? "undo" : "redo");
+        auto actual = scan();
+        if (actual != to) {
+            // Restoring .gitignore can expose or hide untouched files. Only
+            // tolerate those visibility changes, never a failed file write.
+            auto now = exclusions(root_);
+            auto visibility_only = [&](const Change& delta) {
+                auto rel = fs::path(widen(delta.name));
+                if (delta.before.empty()) return !from.contains(delta.name) && ignored.under_ignored_root(rel);
+                return delta.after.empty() && from.contains(delta.name) && from.at(delta.name) == delta.before &&
+                       now.under_ignored_root(rel);
+            };
+            auto differences = compare(to,actual);
+            if (ignored.names != now.names ||
+                !std::any_of(changes.begin(),changes.end(),[](const Change& ch) { return lower(ch.name) == ".gitignore"; }) ||
+                !std::all_of(differences.begin(),differences.end(),visibility_only))
+                throw std::runtime_error("Workspace changed while applying recovery.");
+        }
+        remember(actual, restoring ? "restore" : cursor < cursor_ ? "undo" : "redo");
         if (restoring) {
             steps_.resize(cursor_);
             steps_.emplace_back(points_.size()-2, points_.size()-1);

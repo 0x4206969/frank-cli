@@ -27,17 +27,19 @@ try {
         $id = [guid]::NewGuid().ToString('N')
         $dir = Join-Path $versions $id
         New-Item -ItemType Directory -Path $dir | Out-Null
-        foreach ($file in 'frank.exe','parallel.ps1','README.md','LICENSE','NOTICE.md','pi-mono-LICENSE.txt','nlohmann-json-LICENSE.txt','Microsoft-FreeHand-LICENSE.txt') {
+        foreach ($file in 'frank.exe','parallel.ps1','README.md','CHANGELOG.md','LICENSE','NOTICE.md','pi-mono-LICENSE.txt','nlohmann-json-LICENSE.txt','Microsoft-FreeHand-LICENSE.txt') {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $dir
         }
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets') -Destination $dir -Recurse
+        foreach ($folder in 'assets','docs','research','tests') {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $folder) -Destination $dir -Recurse
+        }
         $next = @{id=$id;sha256=$hash}
     }
     if ($next.id -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid version.' }
     $exe = Join-Path $versions "$($next.id)\frank.exe"
     if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $next.sha256) { throw 'Installation hash mismatch.' }
     $version = & $exe --version
-    if ($LASTEXITCODE -or $version -notmatch '^frank \d+\.\d+\.\d+$') { throw 'Installed executable failed startup check.' }
+    if ($LASTEXITCODE -or $version -notmatch '^frank \d+\.\d+\.\d+(-rc\.[1-9]\d*)?$') { throw 'Installed executable failed startup check.' }
     Publish (Join-Path $Destination 'frank.ps1') @'
 $ErrorActionPreference = 'Stop'
 $active = ([IO.File]::ReadAllText("$PSScriptRoot\selected.json") | ConvertFrom-Json).active
@@ -48,5 +50,10 @@ if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $active.sha256) 
 exit $LASTEXITCODE
 '@
     Publish $state (@{active=$next;previous=$old.active} | ConvertTo-Json -Depth 4)
-    Write-Host "$version installed. Run: & '$Destination\frank.ps1'"
+    $launcher = Join-Path $Destination 'frank.ps1'
+    Write-Host "$version installed. Run: & '$launcher'"
+    $existing = Get-Command frank -ErrorAction SilentlyContinue
+    if ($existing -and $existing.Source -ne $launcher) {
+        Write-Warning "Another frank command takes precedence. Check Get-Command frank -All. Use the launcher above. PATH was not changed."
+    }
 } finally { $lock.Dispose() }
