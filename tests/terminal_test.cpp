@@ -78,3 +78,62 @@ TEST_CASE("Code tokens, table rules and patch hunks use distinct terminal styles
     REQUIRE(out.find("│ key │ value │") != out.npos);
     REQUIRE(out.find("┼─────┼") != out.npos);
 }
+
+TEST_CASE("Mouse controls require a complete left click on the same visible button") {
+    MouseMap map;
+    CONSOLE_SCREEN_BUFFER_INFO screen{};
+    screen.dwSize = {100,400};
+    screen.srWindow = {0,130,99,159};
+    map.begin(screen);
+    map.add(158,90,96,{Action::send});
+    MOUSE_EVENT_RECORD m{{90,158},0,0,0};
+    auto click = [&](DWORD button) {
+        m.dwButtonState = button;
+        CHECK(map.handle(m).click.action == Action::none);
+        m.dwButtonState = 0;
+        return map.handle(m).click.action;
+    };
+    CHECK(map.handle(m).click.action == Action::none);
+    CHECK(click(RIGHTMOST_BUTTON_PRESSED) == Action::none);
+    m.dwControlKeyState = SHIFT_PRESSED;
+    CHECK(click(FROM_LEFT_1ST_BUTTON_PRESSED) == Action::none);
+    m.dwControlKeyState = 0;
+    CHECK(click(FROM_LEFT_1ST_BUTTON_PRESSED) == Action::send);
+    m.dwMousePosition.X = 96;
+    CHECK(click(FROM_LEFT_1ST_BUTTON_PRESSED) == Action::none);
+    m.dwMousePosition = {95,158};
+    m.dwButtonState = FROM_LEFT_1ST_BUTTON_PRESSED;
+    map.handle(m);
+    m.dwMousePosition.Y--;
+    m.dwEventFlags = MOUSE_MOVED;
+    map.handle(m);
+    m = {{95,158},0,0,0};
+    CHECK(map.handle(m).click.action == Action::none);
+    m.dwButtonState = FROM_LEFT_1ST_BUTTON_PRESSED;
+    map.handle(m);
+    screen.srWindow.Right = 95;
+    REQUIRE_FALSE(map.current(screen));
+    map.begin(screen);
+    map.add(158,90,96,{Action::send});
+    m.dwButtonState = 0;
+    CHECK(map.handle(m).click.action == Action::none);
+}
+
+TEST_CASE("Mouse hover and high-resolution wheel events only affect rendered options") {
+    MouseMap map;
+    map.add(10,0,80,{Action::option,7});
+    MOUSE_EVENT_RECORD m{{8,10},0,0,MOUSE_MOVED};
+    REQUIRE(map.handle(m).repaint);
+    REQUIRE(map.hot({Action::option,7}));
+    CHECK_FALSE(map.handle(m).repaint);
+    m.dwButtonState = MAKELONG(0,WHEEL_DELTA/2);
+    m.dwEventFlags = MOUSE_WHEELED;
+    CHECK(map.handle(m).scroll == 0);
+    CHECK(map.handle(m).scroll == -1);
+    m.dwButtonState = static_cast<DWORD>(MAKELONG(0,-WHEEL_DELTA));
+    CHECK(map.handle(m).scroll == 1);
+    m.dwMousePosition.Y++;
+    CHECK(map.handle(m).scroll == 0);
+    map.reset();
+    CHECK_FALSE(map.hot({Action::option,7}));
+}

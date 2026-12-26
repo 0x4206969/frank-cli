@@ -52,6 +52,38 @@ bool type_line(HANDLE input, std::wstring line) {
     return type_keys(input, line + L'\r');
 }
 
+// Read the active buffer (including temporary picker screens), then click the
+// rendered label rather than assuming a specific console width or origin.
+bool click(HANDLE input, std::wstring_view label, int offset = 1, bool twice = false) {
+    auto deadline = GetTickCount64()+3500;
+    do {
+        Sleep(15);
+        Handle out(CreateFileW(L"CONOUT$",GENERIC_READ,FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr,OPEN_EXISTING,0,nullptr),CloseHandle);
+        CONSOLE_SCREEN_BUFFER_INFO info{};
+        if (!GetConsoleScreenBufferInfo(out.get(),&info)) continue;
+        auto r = info.srWindow;
+        std::wstring row(r.Right-r.Left+1,L' ');
+        for (SHORT y = r.Bottom; y >= r.Top; --y) {
+            DWORD n;
+            if (!ReadConsoleOutputCharacterW(out.get(),row.data(),static_cast<DWORD>(row.size()),{r.Left,y},&n)) break;
+            auto pos = row.find(label);
+            if (pos == row.npos) continue;
+            INPUT_RECORD events[4]{};
+            for (int i = 0; i < 4; ++i) {
+                events[i].EventType = MOUSE_EVENT;
+                auto& m = events[i].Event.MouseEvent;
+                m.dwMousePosition = {static_cast<SHORT>(r.Left+pos+offset),y};
+                if (i%2 == 0) m.dwButtonState = FROM_LEFT_1ST_BUTTON_PRESSED;
+                if (i == 2) m.dwEventFlags = DOUBLE_CLICK;
+            }
+            DWORD count = twice ? 4 : 2;
+            return WriteConsoleInputW(input,events,count,&n) && n == count;
+        }
+    } while (GetTickCount64() < deadline);
+    return false;
+}
+
 std::wstring screen() {
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO info{};
@@ -85,7 +117,8 @@ bool resize_menu() {
             auto menu = text.substr(pos-stride,stride);
             std::wstring meta(stride,L' ');
             DWORD n = 0;
-            COORD below{0,static_cast<short>(info.dwCursorPosition.Y+1)};
+            int distance = rect.Right-rect.Left >= 52 && rect.Bottom-rect.Top+1 >= 18 ? 2 : 1;
+            COORD below{0,static_cast<short>(info.dwCursorPosition.Y+distance)};
             if (!ReadConsoleOutputCharacterW(out,meta.data(),info.dwSize.X,below,&n)) continue;
             auto hint = text.find(L"Terminal colors");
             if (below.Y == info.srWindow.Bottom && info.dwCursorPosition.X == 6 &&
@@ -141,6 +174,9 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     CloseHandle(pi.hThread);
     Handle child(pi.hProcess, CloseHandle);
 
+    DWORD mouseMode = (initial | ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT) &
+                      ~(ENABLE_QUICK_EDIT_MODE | ENABLE_VIRTUAL_TERMINAL_INPUT);
+    bool mouse = false;
     size_t cursor = 0;
     auto expect = [&](const wchar_t* expected, bool hidden = false) {
         const auto until = GetTickCount64() + 8000;
@@ -150,7 +186,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             auto pos = text.find(expected, cursor);
             DWORD mode = 0;
             if (pos != text.npos && GetConsoleMode(input, &mode) &&
-                (hidden ? !(mode & ENABLE_ECHO_INPUT) : mode == initial)) {
+                (hidden ? !(mode & ENABLE_ECHO_INPUT) : mode == (mouse ? mouseMode : initial))) {
                 cursor = pos + wcslen(expected);
                 return true;
             }
@@ -200,9 +236,16 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
         if (full) {
             if (visible.find(L"██████  █████▄  ▄████▄") != logo+after.dwSize.X+20) return 108;
         } else if (visible.find(L"Frank") != logo+2*after.dwSize.X+18) return 109;
-        if (h >= 18 && w >= 50 && visible.find(L"Tip  Review Frank’s latest changes with /diff") == visible.npos) return 110;
+        if (h >= 18 && w >= 50 && (visible.find(L"/help  Commands") == visible.npos ||
+            visible.find(L"/browse  Conversation") == visible.npos)) return 110;
     } else if (!visible.starts_with(L"Frank")) return 75;
-    if (after.dwCursorPosition.Y != after.srWindow.Bottom-1 ||
+    bool divided = h >= 18 && w >= 52;
+    int draft = divided ? 2 : 1;
+    int activity = divided ? 3 : 1;
+    int liveDraft = divided ? draft : 0;
+    if (divided && (!in_dock(L"──  Enter send · Shift+Enter newline",1) ||
+                    !in_dock(L"Ready  ──",3) || !in_dock(L"/ commands",3))) return 138;
+    if (after.dwCursorPosition.Y != after.srWindow.Bottom-draft ||
         visible.substr(visible.size()-after.dwSize.X).find(L"ctx ") == visible.npos) return 76;
     cursor = committed;
     if (resume && WaitForSingleObject(ready.get(),1000) != WAIT_OBJECT_0) return 46;
@@ -239,18 +282,18 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             cursor = committed;
             // Look at a result without committing the draft or printing the preview in scrollback.
             if (!type_keys(input,L"alpha beta") || !press(input,VK_LEFT,LEFT_CTRL_PRESSED) ||
-                !press(input,'O',LEFT_CTRL_PRESSED) || !in_dock(L"│ PREVIEW_RESULT",3) ||
-                !press(input,VK_ESCAPE) || !in_dock(L"› alpha beta",1)) return 101;
+                !press(input,'O',LEFT_CTRL_PRESSED) || !in_dock(L"│ PREVIEW_RESULT",draft+2) ||
+                !press(input,VK_ESCAPE) || !in_dock(L"› alpha beta",draft)) return 101;
             if (!press(input,'R',LEFT_CTRL_PRESSED) || !type_keys(input,L"nomatch") ||
-                !in_dock(L"No matching prompts",2) || !press(input,VK_RETURN) ||
-                !press(input,VK_ESCAPE) || !type_keys(input,L"!") || !in_dock(L"› alpha !beta",1)) return 102;
+                !in_dock(L"No matching prompts",draft+1) || !press(input,VK_RETURN) ||
+                !press(input,VK_ESCAPE) || !type_keys(input,L"!") || !in_dock(L"› alpha !beta",draft)) return 102;
             if (!press(input,VK_END) || !press(input,VK_BACK,LEFT_CTRL_PRESSED) ||
                 !type_keys(input,L"gamma delta") || !press(input,VK_HOME) || !press(input,VK_RIGHT,LEFT_CTRL_PRESSED) ||
-                !press(input,VK_DELETE,LEFT_CTRL_PRESSED) || !in_dock(L"› alpha delta",1)) return 103;
+                !press(input,VK_DELETE,LEFT_CTRL_PRESSED) || !in_dock(L"› alpha delta",draft)) return 103;
             // A case-insensitive match in a later line restores the entire draft, not a flattened label.
             if (!press(input,'R',LEFT_CTRL_PRESSED) || !type_keys(input,L"LaSt") ||
-                !in_dock(L"→ line one↵line two",2) || !press(input,VK_RETURN) ||
-                !in_dock(L"› line one",5) || !in_dock(L"  last line",1) || !press(input,VK_ESCAPE)) return 104;
+                !in_dock(L"→ line one↵line two",draft+1) || !press(input,VK_RETURN) ||
+                !in_dock(L"› line one",draft+4) || !in_dock(L"  last line",draft) || !press(input,VK_ESCAPE)) return 104;
         } else {
             if (!type_line(input, L"/runtime") || !expect(L"legacy or custom")) return 49;
             if (!type_line(input, L"/prompt") || !expect(L"saved console fixture")) return 50;
@@ -270,10 +313,14 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_line(input, L"/performance") || !expect(L"Session performance:")) return 39;
             if (!type_line(input, L"/history search followup") || !expect(L"[followup]")) return 40;
             // The test driver and its child are alone in this private console.
-            if (!type_line(input,L"stall") || !expect(L"WAITING_STREAM")) return 84;
+            if (!type_line(input,L"/mouse on") || !in_dock(L"[Commands]",draft+1)) return 120;
+            mouse = true;
+            if (!type_keys(input,L"stall") || !click(input,L"[Send]") || !expect(L"WAITING_STREAM")) return 84;
             if (!type_keys(input,L"\033[200~draft\rtesX\033[201~") || !press(input,VK_LEFT) ||
-                !press(input,VK_DELETE) || !type_keys(input,L"t") || !in_dock(L"draft↵test│") ||
-                !type_keys(input,L"\r") || !in_dock(L"1 queued",1)) return 85;
+                !press(input,VK_DELETE) || !type_keys(input,L"t") || !in_dock(L"draft↵test│",liveDraft) ||
+                !type_keys(input,L"\r") || !in_dock(L"1 queued",activity)) return 85;
+            if (divided && (!in_dock(L"Enter steer · Ctrl+Q queue",1) || !in_dock(L"ctx ") ||
+                            !in_dock(L"› Steer Frank",draft))) return 139;
             if (!GenerateConsoleCtrlEvent(CTRL_C_EVENT,0) || !expect(L"Interrupted.")) return 86;
             if (!ready_prompt(L"Stopped in")) return 91;
             if (!ready_prompt(L"  test")) return 92;
@@ -281,23 +328,24 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             auto deadline = GetTickCount64()+5000;
             while (!fs::exists("working-marker") && GetTickCount64()<deadline) Sleep(15);
             if (!fs::exists("working-marker") || !type_keys(input,L"nxt") || !press(input,VK_LEFT) ||
-                !press(input,VK_LEFT) || !in_dock(L"n│xt")) return 88;
-            if (!GenerateConsoleCtrlEvent(CTRL_C_EVENT,0) || !expect(L"Interrupted.") ||
+                !press(input,VK_LEFT) || !in_dock(L"n│xt",liveDraft)) return 88;
+            if (!click(input,L"[Stop]") || !expect(L"Interrupted.") ||
                 !ready_prompt(L"Stopped in") || !ready_prompt(L"› nxt")) return 89;
             if (!type_keys(input,L"e\r") || !in_dock(L"ctx ")) return 90;
             deadline = GetTickCount64()+5000;
             while (!fs::exists("finishing-marker") && GetTickCount64()<deadline) Sleep(15);
             // Hold Bash open until two prompts have been queued. A slash command
             // must remain editable across both turns, even after pressing Enter.
-            if (!fs::exists("finishing-marker") || !in_dock(L"Ctrl+O output",1) ||
-                !press(input,'O',LEFT_CTRL_PRESSED) || !in_dock(L"│ LIVE_PREVIEW",2) ||
-                !press(input,'O',LEFT_CTRL_PRESSED) || !in_dock(L"Ctrl+O output",1)) return 105;
+            if (!fs::exists("finishing-marker") || !click(input,L"[Output]") || !in_dock(L"│ LIVE_PREVIEW",activity+1) ||
+                !click(input,L"[Hide]") || !in_dock(L"[Output]",activity) ||
+                !press(input,'O',LEFT_CTRL_PRESSED) || !in_dock(L"│ LIVE_PREVIEW",activity+1) ||
+                !press(input,'O',LEFT_CTRL_PRESSED) || !in_dock(L"[Output]",activity)) return 105;
             if (!type_keys(input,L"queued temp") || !press(input,VK_BACK,LEFT_CTRL_PRESSED) ||
-                !type_keys(input,L"one") || !press(input,'Q',LEFT_CTRL_PRESSED) || !in_dock(L"1 queued",1)) return 93;
-            if (!type_keys(input,L"\033[200~queued\rtwo\033[201~") || !press(input,VK_RETURN,LEFT_CTRL_PRESSED) || !in_dock(L"2 queued",1)) return 95;
-            if (!type_line(input,L"steer") || !in_dock(L"3 queued",1) || !press(input,VK_UP) ||
-                !in_dock(L"steer│") || !type_line(input,L" now") || !in_dock(L"3 queued",1)) return 97;
-            if (!type_line(input,L"/branch") || !in_dock(L"/branch│")) return 96;
+                !type_keys(input,L"one") || !press(input,'Q',LEFT_CTRL_PRESSED) || !in_dock(L"1 queued",activity)) return 93;
+            if (!type_keys(input,L"\033[200~queued\rtwo\033[201~") || !click(input,L"[Queue]") || !in_dock(L"2 queued",activity)) return 95;
+            if (!type_line(input,L"steer") || !in_dock(L"3 queued",activity) || !press(input,VK_UP) ||
+                !in_dock(L"steer│",liveDraft) || !type_keys(input,L" now") || !click(input,L"[Steer]") || !in_dock(L"3 queued",activity)) return 97;
+            if (!type_line(input,L"/branch") || !in_dock(L"/branch│",liveDraft)) return 96;
             std::ofstream("finish-turn") << "done";
             if (!expect(L"RECOVERED") || !expect(L"› queued one") || !expect(L"FIRST_ANSWER") ||
                 !expect(L"› queued") || !expect(L"  two") || !expect(L"SECOND_ANSWER") ||
@@ -319,6 +367,21 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
         }
         return 55;
     }
+    // Mouse capture is scoped to the interactive surface, not the shell.
+    if (!type_line(input,L"/mouse on") || !in_dock(L"[Commands]",draft+1)) return 111;
+    DWORD actual = 0;
+    if (!GetConsoleMode(input,&actual) || actual != mouseMode) return 112;
+    if (!click(input,L"[Commands]") || !click(input,L"All commands") || !in_dock(L"› /help",draft)) return 113;
+    if (!press(input,VK_ESCAPE) || !press(input,VK_ESCAPE) || !press(input,VK_ESCAPE) ||
+        !type_keys(input,L"ab\ncd") || !click(input,L"› ab",3) || !type_keys(input,L"!") ||
+        !in_dock(L"› a!b",draft+1)) return 114;
+    // Click through an actual picker and check that both draft and insertion point survive.
+    if (!click(input,L"[Thinking:") || !click(input,L"  full") || !click(input,L"[Select]") ||
+        !in_dock(L"[Thinking: full]") || !type_keys(input,L"?") || !in_dock(L"› a!?b",draft+1)) return 115;
+    if (!click(input,L"[Thinking:") || !click(input,L"[Back]") || !in_dock(L"› a!?b",draft+1)) return 116;
+    if (!click(input,L"[Thinking:") || !click(input,L"→ titles",2,true) || !in_dock(L"[Thinking: titles]")) return 117;
+    if (!press(input,VK_ESCAPE) || !type_line(input,L"/mouse off") || !in_dock(L"/ commands",draft+1) ||
+        !GetConsoleMode(input,&actual) || actual != initial) return 118;
     // Some terminals consume Ctrl+V and send the clipboard as key events.
     // Even a trailing CR and a line that looks like a command must stay in the draft.
     std::wstring report = L"Report\r";
@@ -401,9 +464,11 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     if (!fs::is_regular_file(file) || !fs::file_size(file)) return 9;
     if (!type_line(input, L"/status") || !expect(L"OpenAI API key")) return 10;
     if (!type_line(input, L"/logout") || !expect(L"Signed out") || fs::exists(file)) return 11;
+    if (!type_line(input,L"/mouse on") || !in_dock(L"[Commands]",draft+1)) return 119;
     if (!type_line(input, L"/quit") || WaitForSingleObject(child.get(), 5000) != WAIT_OBJECT_0) return 12;
     DWORD status = 0;
     if (!GetExitCodeProcess(child.get(), &status) || status != 0) return 13;
+    if (!GetConsoleMode(input,&actual) || actual != initial) return 121;
     if (fs::exists(home / "sessions") && !fs::is_empty(home / "sessions")) return 14;
     return 0;
 }

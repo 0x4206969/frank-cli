@@ -11,7 +11,17 @@ Desk study of public docs and implementation at the linked revisions, not a usab
 | [T3 Code · desktop and mobile][t3-img] | Graphical, not a terminal renderer. [Diff source selector, line comments collected in the composer][review]. [Grouped work exposes failure at the summary level][group]. [Opening details anchors the reader rather than following new output][anchor]. | Start review at the selected exchange, not today's disk. Let the user insert a visible path + line reference into their draft. No permanent sidebar, worktree manager or automatic attachment. |
 | [Codex · Windows paste handling][paste] | Some terminals deliver multiline paste as a burst of characters and Enter events; [the composer][composer] distinguishes editing, completion and submission. | Test physical keys, clipboard actions and terminal-initiated paste separately. A pasted `/undo` or newline must not execute a command. Prefer explicit paste boundaries; timing alone can't guarantee intent. |
 
-## Borderless composer: implemented in the Windows client
+## Current Windows layout
+
+[Rendered preview](../assets/frank-terminal.png) · [Controls](../docs/guide.md#interactive-controls)
+
+- The [Codex idle snapshot](https://github.com/openai/codex/blob/f8cc658d4616a071489aa0d2d67a04b57cb20412/codex-rs/tui/src/chatwidget/snapshots/codex_tui__chatwidget__tests__reasoning_shortcut_max_footer.snap) keeps the input marker, model and shortcut separate. Frank puts the keyboard actions on the right so their position doesn't depend on the draft length.
+- [Claude Code’s status line](https://code.claude.com/docs/en/statusline) separates project and context information from transient hints. Frank uses thin rules instead of a filled panel and keeps the terminal background. The lower rule costs one row, so it disappears below 53 columns or 18 rows.
+- [Pi’s interactive editor](https://raw.githubusercontent.com/earendil-works/pi/main/packages/coding-agent/docs/usage.md) stays useful during tool calls. In Frank’s four-row layout, the draft stays on the same row while the hints change from send/newline to steer/queue. The result remains visible when queued work ends with a slash command in the draft.
+
+The editor keeps native terminal scrollback and text selection by default. The earlier iterations below are historical. The preview renders an 88×21 ConPTY screen buffer in Cascadia Mono, not a pixel capture of Windows Terminal.
+
+## First pass: borderless composer
 
 The normal one-line editor uses **three rows instead of five**: status and a right-aligned hint, the draft, then metadata. That leaves two more rows of transcript in a 24-line window. The prompt marker and indentation work without color. No frame, continuation bar or background fill is drawn. Status, draft and metadata inherit the terminal background. The menu sits directly above the draft, so a selection stays near the caret.
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "cli/mouse.hpp"
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -20,6 +21,7 @@ const wchar_t* titanium_ink(Ink ink);
 
 struct PromptStatus {
     std::string model, effort, project, branch, mode, usage, outcome;
+    std::string summaries;
     int64_t context = 0;
     std::chrono::steady_clock::time_point turnStart{};
     bool failed = false, followup = false;
@@ -39,6 +41,8 @@ class Footer {
     std::chrono::steady_clock::time_point started_;
     size_t queued_ = 0;
     bool busy_ = false, command_ = false;
+    bool mouse_ = false;
+    MouseMap controls_;
     std::jthread worker_;
     void paint(bool force = false);
     void erase();
@@ -48,13 +52,15 @@ public:
     void show(const PromptStatus& status, const std::string& label, bool busy = false, bool tool = false);
     void tool_output(std::string_view text);
     void toggle_preview();
+    void mouse(bool enabled);
+    Action point(const MOUSE_EVENT_RECORD& event);
     [[nodiscard]] std::unique_lock<std::mutex> before_text(std::string_view text);
     void preview(std::wstring_view text, size_t cursor, size_t queued);
     void hide();
 };
 
 int browse(const std::string& title, const std::vector<std::string>& rows,
-           int selected, std::stop_token stop);
+           int selected, std::stop_token stop, MouseMode mouse);
 
 // Own the output mode only while the interactive editor is active.
 class ConsoleStyle {
@@ -88,6 +94,7 @@ class Editor {
     std::wstring pending_;
     size_t caret_ = 0;
 public:
+    MouseMode mouse = MouseMode::standard;
     std::vector<std::string> take_steering(Footer& footer);
     void while_working(Footer& footer, std::stop_source cancel, const std::function<void()>& work);
     void recall(std::vector<std::wstring> history) { history_ = std::move(history); }

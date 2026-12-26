@@ -19,7 +19,7 @@ struct Console {
         for (HANDLE h : {screen, original, input})
             if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
     }
-    bool open() {
+    bool open(MouseMode mouse) {
         constexpr DWORD access = GENERIC_READ | GENERIC_WRITE;
         constexpr DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
         input = CreateFileW(L"CONIN$", access, share, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -30,8 +30,9 @@ struct Console {
         DWORD flags = (mode | ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT | ENABLE_WINDOW_INPUT)
             & ~(ENABLE_QUICK_EDIT_MODE | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
                 ENABLE_PROCESSED_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT);
-        if (!SetConsoleMode(input, flags)) return false;
+        if (mouse == MouseMode::off) flags = (flags & ~ENABLE_MOUSE_INPUT) | (mode & ENABLE_QUICK_EDIT_MODE);
         changed = true;
+        if (!SetConsoleMode(input, flags)) return false;
         CONSOLE_CURSOR_INFO cursor{25, FALSE};
         SetConsoleCursorInfo(screen, &cursor);
         active = SetConsoleActiveScreenBuffer(screen) != FALSE;
@@ -41,7 +42,7 @@ struct Console {
 }
 
 int browse(const std::string& title, const std::vector<std::string>& rows,
-           int selected, std::stop_token stop) {
+           int selected, std::stop_token stop, MouseMode mouse) {
     auto check = [&] { if (stop.stop_requested()) throw Cancelled(); };
     check();
     if (rows.size() > INT_MAX) return -1;
@@ -54,6 +55,8 @@ int browse(const std::string& title, const std::vector<std::string>& rows,
         lines.push_back(fh::widen(row));
     }
     int pos = 0, top = 0, page = 1, wheel = 0;
+    int lastClick = -1;
+    ULONGLONG clickedAt = 0;
     auto rebuild = [&](int keep) {
         matches.clear();
         for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
@@ -69,7 +72,8 @@ int browse(const std::string& title, const std::vector<std::string>& rows,
     };
     rebuild(selected);
     Console con;
-    if (!con.open()) throw std::runtime_error("Full-screen browser unavailable; use explicit command arguments.");
+    MouseMap controls;
+    if (!con.open(mouse)) throw std::runtime_error("Full-screen browser unavailable; use explicit command arguments.");
     const bool color = !GetEnvironmentVariableW(L"NO_COLOR",nullptr,0);
     bool dirty = true;
     SMALL_RECT last{};
@@ -85,6 +89,8 @@ int browse(const std::string& title, const std::vector<std::string>& rows,
         page = std::max(1, h - 2);
         if (dirty || rect.Left != last.Left || rect.Top != last.Top ||
             rect.Right != last.Right || rect.Bottom != last.Bottom) {
+            if (!controls.current(info)) lastClick = -1;
+            controls.begin(info);
             top = std::clamp(top, std::max(0, pos - page + 1), pos);
             top = std::min(top, std::max(0, count - page));
             std::vector<CHAR_INFO> cells(static_cast<size_t>(w) * h);
@@ -111,19 +117,43 @@ int browse(const std::string& title, const std::vector<std::string>& rows,
                     if (line.starts_with(L'+')) attr = 0x0A;
                     if (line.starts_with(L'-')) attr = 0x0C;
                 }
+                if (mouse == MouseMode::on && i < count) {
+                    Target target{Action::option,static_cast<size_t>(i)};
+                    controls.add(rect.Top+y,rect.Left,rect.Right+1,target);
+                }
                 draw(y,line.substr(std::min(offset,line.size())),attr,2,current);
             }
             if (!count && h >= 3) draw(0,L"  No matches",normal);
             if (h >= 2) {
                 auto label = L"  " + std::to_wstring(count ? pos+1 : 0) + L"/" + std::to_wstring(count) + L"  " + heading;
                 std::wstring_view keys = L"Enter select · Esc back";
-                if (label.size()+keys.size()+2 <= static_cast<size_t>(w)) {
+                if (mouse == MouseMode::on) {
+                    label.resize(w,L' ');
+                    int edge = w;
+                    auto button = [&](Action action, std::wstring_view caption) {
+                        int n = static_cast<int>(caption.size());
+                        if (edge < n) return;
+                        edge -= n;
+                        label.replace(edge,n,caption);
+                        if (edge) label[edge-1] = L' ';
+                        controls.add(rect.Bottom-1,rect.Left+edge,rect.Left+edge+n,{action});
+                    };
+                    if (count && w >= 15) button(Action::open,L"[Select]");
+                    if (edge < w) --edge;
+                    button(Action::close,L"[Back]");
+                } else if (label.size()+keys.size()+2 <= static_cast<size_t>(w)) {
                     label.resize(w-keys.size(),L' '); label += keys;
                 }
                 draw(h-2,label,normal);
             }
             std::wstring prompt = L"› Filter  " + filter;
             draw(h-1,std::wstring_view(prompt).substr(prompt.size() > static_cast<size_t>(w) ? prompt.size()-w : 0),emphasis);
+            if (mouse == MouseMode::on && color) {
+                if (auto hot = controls.highlight()) {
+                    for (int x = hot->left; x < hot->end; ++x)
+                        cells[(hot->row-rect.Top)*w+x-rect.Left].Attributes |= COMMON_LVB_REVERSE_VIDEO;
+                }
+            }
             last = rect;
             COORD size{static_cast<SHORT>(w), static_cast<SHORT>(h)};
             if (!WriteConsoleOutputW(con.screen, cells.data(), size, {0, 0}, &rect)) {
@@ -139,11 +169,33 @@ int browse(const std::string& title, const std::vector<std::string>& rows,
         if (!n) continue;
         check();
         long long next = pos;
-        if (event.EventType == MOUSE_EVENT && event.Event.MouseEvent.dwEventFlags == MOUSE_WHEELED) {
-            wheel += static_cast<SHORT>(HIWORD(event.Event.MouseEvent.dwButtonState));
-            next -= 3 * (wheel / WHEEL_DELTA);
-            wheel %= WHEEL_DELTA;
+        if (event.EventType == MOUSE_EVENT && mouse != MouseMode::off) {
+            CONSOLE_SCREEN_BUFFER_INFO now{};
+            if (dirty || !GetConsoleScreenBufferInfo(con.screen,&now) || !controls.current(now)) continue;
+            const auto& m = event.Event.MouseEvent;
+            if (m.dwEventFlags == MOUSE_WHEELED) {
+                wheel += static_cast<SHORT>(HIWORD(m.dwButtonState));
+                next -= 3 * (wheel / WHEEL_DELTA);
+                wheel %= WHEEL_DELTA;
+                lastClick = -1;
+                controls.reset();
+            } else if (mouse == MouseMode::on) {
+                auto hit = controls.handle(m);
+                if (hit.click.action == Action::close) return -1;
+                if (hit.click.action == Action::open && count) return matches[pos];
+                if (hit.click.action == Action::option) {
+                    next = static_cast<int>(hit.click.index);
+                    // ConPTY can send two ordinary clicks instead of DOUBLE_CLICK.
+                    auto nowMs = GetTickCount64();
+                    if (lastClick == next && (hit.twice || nowMs-clickedAt <= GetDoubleClickTime()))
+                        return matches[static_cast<size_t>(next)];
+                    lastClick = static_cast<int>(next);
+                    clickedAt = nowMs;
+                } else if (!hit.repaint) continue;
+            } else continue;
         } else if (event.EventType == KEY_EVENT && event.Event.KeyEvent.bKeyDown) {
+            lastClick = -1;
+            controls.reset();
             const auto& k = event.Event.KeyEvent;
             int repeat = std::max(1, static_cast<int>(k.wRepeatCount));
             wchar_t c = k.uChar.UnicodeChar;
