@@ -237,9 +237,16 @@ Workspace::~Workspace() = default;
 void Workspace::publish() const {
     atomic_write(dir_ / "index.json", Json{{"root", utf8(root_)}, {"points", points_}, {"steps", steps_}, {"cursor", cursor_}}.dump());
 }
+// Two 64-character digests can push the object filename past MAX_PATH even
+// when the storage directory itself fits. Only extend validated object paths.
+static fs::path object_path(const fs::path& dir, const std::string& key) {
+    auto path = dir / "objects" / key;
+    if (path.native().size() < MAX_PATH) return path;
+    return extended_local_path(path);
+}
 std::string Workspace::put(std::string_view data) const {
     auto key = digest(data);
-    auto path = dir_ / "objects" / key;
+    auto path = object_path(dir_,key);
     if (!fs::exists(path)) atomic_write(path, data);
     else if (digest(read_file(path)) != key) throw std::runtime_error("Damaged snapshot object.");
     return key;
@@ -247,7 +254,7 @@ std::string Workspace::put(std::string_view data) const {
 std::string Workspace::contents(const std::string& key) const {
     if (key.empty()) return {};
     if (!hash_ok(key)) throw std::runtime_error("Invalid object digest.");
-    auto data = read_file(dir_ / "objects" / key);
+    auto data = read_file(object_path(dir_,key));
     if (digest(data) != key) throw std::runtime_error("Damaged snapshot object.");
     return data;
 }

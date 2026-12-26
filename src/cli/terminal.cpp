@@ -99,6 +99,9 @@ void TerminalReply::render(std::string_view text, bool flush) {
         if (!text.empty()) paint_(text, Ink::normal);
         return;
     }
+    // A buffered row already has no newline. Search only the new bytes even
+    // when a long code or table row arrives in thousands of small deltas.
+    const auto buffered = pending_.size();
     pending_ += text;
     std::string_view s(pending_);
     while (!s.empty()) {
@@ -112,7 +115,7 @@ void TerminalReply::render(std::string_view text, bool flush) {
         if (start_) {
             if (!flush && s.size() < 3 && std::string_view("```").starts_with(s)) break;
             if (fenced_ || s.starts_with("```") || s.starts_with('|')) {
-                auto end = s.find('\n');
+                auto end = s.find('\n', s.data() == pending_.data() ? buffered : 0);
                 if (end == s.npos && !flush) break;
                 auto row = s.substr(0, end);
                 if (row.starts_with("```")) {
@@ -158,6 +161,7 @@ void TerminalReply::render(std::string_view text, bool flush) {
         paint_(span, ink);
         s.remove_prefix(span.size());
     }
-    pending_.erase(0, pending_.size() - s.size());
+    // On MSVC even erase(0, 0) can move the entire buffered row.
+    if (pending_.size() != s.size()) pending_.erase(0, pending_.size() - s.size());
 }
 } // namespace fh::cli

@@ -14,9 +14,10 @@ using namespace fh;
 using namespace fh::cli;
 struct Project {
     fs::path tmp = fs::temp_directory_path() / ("fh-recover-" + unique_id());
+    fs::path cleanup = extended_local_path(tmp);
     fs::path home = tmp / "private", cwd = tmp / "project", file = cwd / L"draft Ω.txt";
     Project() { private_home(home); ensure_dir(cwd); }
-    ~Project() { std::error_code ec; fs::remove_all(tmp,ec); }
+    ~Project() { std::error_code ec; fs::remove_all(cleanup,ec); }
     Workspace open() { return Workspace(home,cwd,"test"); }
 };
 bool yes(const Changes&) { return true; }
@@ -32,6 +33,19 @@ TEST_CASE_METHOD(Project,"Workspace storage accepts short Windows paths for both
     CHECK(open().point(saved.id).tree == saved.tree);
     Workspace reader(short_name,cwd,"test",true);
     CHECK(reader.point(saved.id).tree == saved.tree);
+}
+
+TEST_CASE_METHOD(Project,"Workspace objects can exceed MAX_PATH in a nested data directory") {
+    // Keep the index and lock below MAX_PATH but push both snapshot objects past it.
+    if (home.native().size() < 130) home = tmp / std::wstring(130 - tmp.native().size(), L'x');
+    private_home(home);
+    atomic_write(file,"saved");
+    auto first = open().save();
+    auto second = open().save();
+    CHECK(first.tree == second.tree);
+    Workspace reader(home,cwd,"test",true);
+    CHECK(reader.contents(digest("saved")) == "saved");
+    CHECK_FALSE(reader.inventory(first.id).empty());
 }
 
 TEST_CASE_METHOD(Project,"Workspace undo and redo survive restart and preserve binary, untracked and unrelated edits") {
@@ -399,6 +413,24 @@ TEST_CASE_METHOD(Project,"Snapshots preserve the before checkpoint if a request 
     CHECK(open().diff(p.id).size() == 1);
     REQUIRE(open().restore(p.id,yes));
     CHECK(read_file(file) == "draft");
+}
+
+TEST_CASE_METHOD(Project,"Performance counts every event and keeps the earliest five on ties") {
+    ensure_dir(home / "log");
+    ensure_dir(home / ".state");
+    atomic_write(home / ".state/meta.json","{}");
+    auto log = home / "log/timeline.jsonl";
+    int seq = 0;
+    for (int duration : {5,2,7,5,8,1,6,5}) {
+        append_log(log,{{"type","timing"},{"action","bash"},{"submission","one"},
+                        {"duration_us",duration},{"seq",++seq}});
+    }
+    auto report = performance(home);
+    CHECK(report.at("measured_us") == 39);
+    CHECK(report.at("actions").at(0).at("count") == 8);
+    std::vector<int> order;
+    for (auto& row : report.at("slowest")) order.push_back(row.at("seq").get<int>());
+    CHECK(order == std::vector<int>{5,3,7,1,4});
 }
 
 TEST_CASE("Regression gate requires both relative and absolute increases and a compatible suite") {

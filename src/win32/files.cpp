@@ -108,6 +108,12 @@ fs::path local_path(const fs::path& path) {
     return full;
 }
 
+fs::path extended_local_path(const fs::path& path) {
+    // The Win32 extended prefix disables normal slash and dot resolution.
+    auto full = local_path(path);
+    return LR"(\\?\)" + full.make_preferred().native();
+}
+
 void ensure_dir(const fs::path& dir) {
     if (!CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) fail(dir);
     auto attr = GetFileAttributesW(dir.c_str());

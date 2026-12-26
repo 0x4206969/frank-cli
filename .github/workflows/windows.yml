@@ -50,7 +50,7 @@ jobs:
           $actual = Get-ChildItem $stage -Force -Recurse -File | ForEach-Object { [IO.Path]::GetRelativePath($exe.DirectoryName,$_.FullName).Replace('\','/') }
           $delta = Compare-Object $expected $actual -CaseSensitive
           if ($delta) { $delta | Format-Table; throw 'Unexpected release contents' }
-          $env:FHWIN_HOME = "$env:RUNNER_TEMP/frank-benchmark"
+          $env:FRANK_HOME = "$env:RUNNER_TEMP/frank-benchmark"
           $version = (& $exe.FullName --version).Split(' ')[1]
           if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+(-rc\.[1-9]\d*)?$' -or $zip.Name -ne "frank-cli-$version-windows-x64.zip") { throw 'Version mismatch' }
           & $exe.FullName benchmark --json > out/windows/benchmark.json
@@ -107,7 +107,8 @@ jobs:
             exit 0
           }
           ./out/base/build.ps1 -SkipTests
-          $env:FHWIN_HOME = "$env:RUNNER_TEMP/frank-comparison"
+          $env:FRANK_HOME = "$env:RUNNER_TEMP/frank-comparison"
+          $env:FHWIN_HOME = $env:FRANK_HOME  # Older base builds use the legacy variable.
           $baseExe = if (Test-Path ./out/base/out/windows/frank.exe) { './out/base/out/windows/frank.exe' } else { './out/base/out/windows/fhwin.exe' }
           & $baseExe benchmark --baseline
           if ($LASTEXITCODE) { throw 'Baseline failed' }

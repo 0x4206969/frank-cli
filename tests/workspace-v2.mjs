@@ -11,7 +11,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fhwin workspace Ω '));
 const home = path.join(root,'private'), repo = path.join(root,'repo');
 let cwd = repo;
 fs.mkdirSync(cwd);
-const env = {...process.env, FHWIN_HOME:home};
+const env = {...process.env, FRANK_HOME:home};
 for (const k of Object.keys(env)) {
     if (/^GIT_/i.test(k) || ['FHWIN_HISTORY_PROJECT','OPENAI_API_KEY'].includes(k)) delete env[k];
 }

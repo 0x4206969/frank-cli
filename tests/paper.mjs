@@ -30,7 +30,7 @@ const server = http.createServer(async(req,res)=>{
 server.listen(0,'127.0.0.1'); await once(server,'listening');
 const base='http://127.0.0.1:'+server.address().port+'/v1';
 async function run(...args) {
-  const proc=spawn(exe,args,{cwd,env:{...process.env,FHWIN_HOME:home},windowsHide:true});
+  const proc=spawn(exe,args,{cwd,env:{...process.env,FRANK_HOME:home},windowsHide:true});
   let out='',err='';proc.stdout.on('data',x=>out+=x);proc.stderr.on('data',x=>err+=x);proc.stdin.end(args[0]==='trust'?'yes\n':'');
   const expected = args.includes('refusal fixture') ? 1 : 0;
   assert.equal((await once(proc,'close'))[0],expected,err+' '+out);

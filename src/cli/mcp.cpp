@@ -205,7 +205,7 @@ struct Connection {
             headers = spec.value("headers",Json::object());
         } else process = std::make_unique<Process>(spec,cwd);
         auto init = request("initialize",{{"protocolVersion","2025-06-18"},{"capabilities",Json::object()},
-                            {"clientInfo",{{"name","frank"},{"version","1"}}}},stop);
+                            {"clientInfo",{{"name","frank"},{"version",FRANK_VERSION}}}},stop);
         auto version = init.at("protocolVersion");
         require(version == "2025-06-18" || version == "2025-03-26" || version == "2024-11-05" || version == "2025-11-25");
         headers["MCP-Protocol-Version"] = version;

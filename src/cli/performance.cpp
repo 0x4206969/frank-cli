@@ -33,8 +33,12 @@ Json performance(const fs::path& session) {
         stat.total += us;
         stat.peak = std::max(us,stat.peak);
         measured += us;
-        top.push_back({{"action",name},{"duration_us",us},{"submission",id},{"seq",event.at("seq")}});
-        std::sort(top.begin(),top.end(),[](auto& a,auto& b){ return a.at("duration_us") > b.at("duration_us"); });
+        // Most events cannot enter the slowest five. Avoid building JSON for them.
+        if (top.size() == 5 && us <= top.back().at("duration_us")) return;
+        auto pos = std::upper_bound(top.begin(),top.end(),us,[](int64_t value,const Json& row) {
+            return value > row.at("duration_us");
+        });
+        top.insert(pos,Json{{"action",name},{"duration_us",us},{"submission",id},{"seq",event.at("seq")}});
         if (top.size() > 5) top.pop_back();
     });
     if (!pending.empty()) ++incomplete;
@@ -68,11 +72,12 @@ std::string format_performance(const Json& r) {
 
 namespace {
 struct Scratch {
-    fs::path path;
-    explicit Scratch(const fs::path& home) : path(home / ("bench-"+unique_id())) {
+    fs::path path, cleanup;
+    explicit Scratch(const fs::path& home)
+        : path(home / ("bench-"+unique_id())), cleanup(extended_local_path(path)) {
         if (!fs::create_directory(path)) throw std::runtime_error("Cannot create benchmark workspace.");
     }
-    ~Scratch() { std::error_code ec; fs::remove_all(path,ec); }
+    ~Scratch() { std::error_code ec; fs::remove_all(cleanup,ec); }
 };
 Json measure(const std::function<void()>& action) {
     std::vector<int64_t> samples;

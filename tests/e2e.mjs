@@ -63,7 +63,7 @@ const flags = ["--api-base", base, "--allow-host-exec"];
 function start(args, input = "") {
   const child = spawn(exe, args, {
     cwd: project, windowsHide: true,
-    env: {...process.env, FHWIN_HOME: home, OPENAI_API_KEY: key}
+    env: {...process.env, FRANK_HOME: home, OPENAI_API_KEY: key}
   });
   let stdout = "", stderr = "";
   child.stdout.setEncoding("utf8").on("data", data => stdout += data);
@@ -461,7 +461,7 @@ try {
     answer(call("break", "echo ready > ctrl-marker; sleep 40"));
     const driver = spawn(path.resolve(process.argv[3]), [exe, base], {
       cwd: project, windowsHide: true, stdio: "inherit",
-      env: {...process.env, FHWIN_HOME: home, OPENAI_API_KEY: key}
+      env: {...process.env, FRANK_HOME: home, OPENAI_API_KEY: key}
     });
     const [exit] = await once(driver, "close");
     assert.equal(exit, 0, "Console interrupt test failed");

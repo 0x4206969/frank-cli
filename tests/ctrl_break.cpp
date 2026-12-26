@@ -73,7 +73,7 @@ int launch(const std::wstring& cli, const std::wstring& api) {
 
 int wmain(int argc, wchar_t** argv) {
     const bool driver = argc == 4 && std::wstring(argv[1]) == L"--driver";
-    if ((!driver && argc != 3) || !GetEnvironmentVariableW(L"FHWIN_HOME", nullptr, 0)) return 1;
+    if ((!driver && argc != 3) || !GetEnvironmentVariableW(L"FRANK_HOME", nullptr, 0)) return 1;
     const std::wstring cli(argv[argc - 2]), api(argv[argc - 1]);
     constexpr std::wstring_view base = L"http://127.0.0.1:";
     if (cli.find(L'"') != std::wstring::npos || !api.starts_with(base) || !api.ends_with(L"/v1") ||

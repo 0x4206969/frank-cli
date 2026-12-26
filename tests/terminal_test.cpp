@@ -40,6 +40,21 @@ TEST_CASE("Markdown survives split delimiters and fenced code stays literal") {
     REQUIRE(code == "cmd# **literal** `x`");
 }
 
+TEST_CASE("Long streamed rows finish once and subsequent rows in the same delta stay separate") {
+    std::string out;
+    TerminalReply reply([&](std::string_view text, Ink) { out += text; }, true);
+    reply.delta("```\n");
+    for (int i = 0; i < 8192; ++i) reply.delta("abcdefgh");
+    REQUIRE(out == "```\n");
+    reply.delta("\nx\n```\n| abc");
+    reply.delta(" |\n| z |\n# Done");
+    reply.finish();
+    std::string expected = "```\n";
+    for (int i = 0; i < 8192; ++i) expected += "abcdefgh";
+    expected += "\nx\n```\n│ abc │\n│ z │\nDone\n";
+    CHECK(out == expected);
+}
+
 TEST_CASE("Plain streaming retains Markdown and interrupted turns reset formatting") {
     std::string out;
     TerminalReply plain([&](std::string_view text, Ink ink) {

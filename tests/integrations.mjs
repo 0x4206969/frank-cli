@@ -27,10 +27,11 @@ const exe = path.resolve(process.argv[2]);
 const root = fs.mkdtempSync(path.join(os.tmpdir(),'fh integration Ω '));
 const home = path.join(root,'home'), cwd = path.join(root,'project');
 fs.mkdirSync(cwd);
-const env = {...process.env,FHWIN_HOME:home,LOCAL_VALUE:'private-server-marker'};
+const env = {...process.env,FRANK_HOME:home,LOCAL_VALUE:'private-server-marker'};
 delete env.FHWIN_MCP;
 const script = fileURLToPath(import.meta.url);
 const exec = (...args) => promisify(execFile)(exe,args,{env,cwd,timeout:15000});
+const version = (await exec('--version')).stdout.trim().split(' ')[1];
 const requests = [], updates = [], pending = new Map(), steps = [];
 let fault, calls = 0;
 const service = http.createServer(async (req,res) => {
@@ -38,9 +39,11 @@ const service = http.createServer(async (req,res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     const data = JSON.parse(body);
+    assert.equal(req.headers['user-agent'],`frank/${version}`);
     if (req.url === '/mcp') {
       assert.equal(req.headers['x-fixture'],'private-server-marker');
       if (data.method === 'initialize') {
+        assert.deepEqual(data.params.clientInfo,{name:'frank',version});
         res.writeHead(200,{'Content-Type':'application/json','Mcp-Session-Id':'local'});
         res.end(JSON.stringify({jsonrpc:'2.0',id:data.id,result:handshake}));
       } else {

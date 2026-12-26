@@ -35,7 +35,7 @@ server.listen(0,'127.0.0.1'); await once(server,'listening');
 try {
   git('init','-q'); git('-c','user.name=fixture','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','--allow-empty','-qm','fixture');
   fs.writeFileSync(path.join(home,'settings.json'),JSON.stringify({api_base:`http://127.0.0.1:${server.address().port}/v1`}));
-  const env = {...process.env,FHWIN_HOME:home,OPENAI_API_KEY:'',TMP:root,TEMP:root,
+  const env = {...process.env,FRANK_HOME:home,OPENAI_API_KEY:'',TMP:root,TEMP:root,
     WORKER_SCRIPT:fileURLToPath(new URL('../parallel.ps1',import.meta.url)),TEST_CLI:path.resolve(process.argv[2])};
   delete env.FHWIN_WORKER;
   const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-Command',

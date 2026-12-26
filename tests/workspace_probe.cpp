@@ -19,7 +19,7 @@ int main() {
         return 2;
     }
     try {
-        auto home = fs::path(widen(env("FHWIN_HOME")));
+        auto home = fs::path(widen(env("FRANK_HOME")));
         private_home(home);
         auto line = [] { std::string s; std::getline(std::cin,s); return s; };
         auto request = line();

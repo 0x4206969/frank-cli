@@ -137,7 +137,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     DWORD pid;
     if (GetConsoleProcessList(&pid, 1) != 1 || pid != GetCurrentProcessId()) return 2;
     auto home = fs::current_path().parent_path() / "data";
-    if ((!resume && fs::exists(home)) || !SetEnvironmentVariableW(L"FHWIN_HOME", home.c_str()) ||
+    if ((!resume && fs::exists(home)) || !SetEnvironmentVariableW(L"FRANK_HOME", home.c_str()) ||
         !SetEnvironmentVariableW(L"OPENAI_API_KEY", L"")) return 3;
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     DWORD initial;
