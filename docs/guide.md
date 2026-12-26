@@ -69,11 +69,11 @@ Use `-p -` to read UTF-8 input from stdin. In PowerShell 7, for example, run `Ge
 
 Run `frank` from PowerShell in Windows Terminal. Frank uses normal terminal scrollback and text selection. Type `/` to find commands by name or purpose, `/theme` to choose colors, or `/mouse on` to enable clickable controls. Type `/quit` to return to the shell.
 
-![Frank CLI with project details and shortcuts on the left, a gold pixel portrait on the right and a framed prompt below](../assets/frank-terminal.png)
+![Frank CLI with a small sunglasses portrait beside the welcome text, a borderless draft, and the model, project and branch below](../assets/frank-terminal.png)
 
-**Reading the prompt:** The welcome screen shows the project, Git branch when available, sign-in status and shortcuts next to Frank. At 53 columns and 18 rows or larger, type after `›` inside the frame. The lower edge shows keyboard hints as you type. Open suggestions with `/` or search past prompts with Ctrl+R. The status line below shows the model, effort, project, branch and usage as space permits. While a task runs, the top line shows activity and the lower line shows how to steer or queue a follow-up. Smaller windows use a compact prompt.
+**At the prompt:** Frank’s portrait appears only at startup and gives way to a single welcome line in smaller terminals. Type after `›`. Open commands with `/`, see all shortcuts with `/help`, or search past prompts with Ctrl+R. The line below shows the model, project and Git branch when available. Use `/status` for effort, context, token usage and estimated cost or plan information.
 
-**Timing and usage:** The timer keeps counting through thinking, writing and running commands, then resets for the next turn. Each completed turn leaves a row below its reply or command descriptions with the turn number, action and failure counts when applicable, and total elapsed time including model and tool time. The final “Done in” time covers the whole task. These rows appear only in the terminal. Context, token counts, and estimated API cost or plan status update when the provider returns usage.
+**During a task:** One timer runs through thinking, writing, retries and commands. Each command leaves one line in the transcript. Failed commands include their exit status. Press Ctrl+O to peek at output, or use `/tools last` afterward. The final “Done in” time covers the whole task. If files changed, use `/diff` to inspect them.
 
 **While Frank works:** Type or paste a follow-up at any time during a model request or Bash command. The draft preview uses `│` for the caret and `↵` for a newline. Press **Enter** to steer: the correction goes to the next model request, after any in-flight response and its commands finish. It does not interrupt a running command. Press **Ctrl+Q** or **Ctrl+Enter** for a separate task, run in submission order after the active task succeeds. Prefer Ctrl+Q if Windows Terminal intercepts Ctrl+Enter or sends it as plain Enter. The activity row counts both kinds. Press **Up** on an empty draft to withdraw the latest pending message and edit it. Shift+Enter inserts a newline; Esc clears only the draft. Slash commands stay in the draft until you press Enter at the idle prompt.
 
@@ -350,7 +350,7 @@ For end-to-end testing from source, see [paired runtime comparisons and coding t
 
 Each submitted task starts its own timer, including follow-ups, queued tasks, and the first task after a restart. Time spent waiting for the next task does not count. Tool calls, retries, and steering while a task is running stay on the same timer.
 
-Each turn shows the round duration and the **task total** when space permits. The existing `[harness]` meter also shows the current UTC date and time. In `--json` output, `round_ms` measures the latest round and `task_ms` is the sum of this task’s rounds in milliseconds. Turn numbers, token usage, and costs still span the session. Paper and fixed-control runs keep their original meters.
+With `/timeline brief` or `/timeline live`, each turn shows the round duration and the **task total** when space permits. The existing `[harness]` meter also shows the current UTC date and time. In `--json` output, `round_ms` measures the latest round and `task_ms` is the sum of this task’s rounds in milliseconds. Turn numbers, token usage, and costs still span the session. Paper and fixed-control runs keep their original meters.
 
 `frank` records a separate timeline for each submitted task, including follow-ups in the same session. Use these commands at the interactive prompt:
 
@@ -360,9 +360,9 @@ Each turn shows the round duration and the **task total** when space permits. Th
 | `/timeline all` | Replay the whole session, with a UTC heading for each submission. |
 | `/timeline live` | Print every action as it finishes, including checkpoints and output saves. |
 | `/timeline brief` | Show provider attempts, retry waits, Bash calls and a summary (default outside the interactive editor). |
-| `/timeline off` | Hide detailed timings; keep the compact tool rows and turn totals (interactive default). Timings are still recorded. |
+| `/timeline off` | Hide timing and turn summaries (interactive default). The task timer stays visible and timings are still recorded. |
 
-While an answer is streaming, the CLI holds timing lines until the response ends so that they don't break up the text. The busy indicator also shows time spent in the current activity. For `-p`, timing lines go to stderr. `--json` includes `timing` and `timing_summary` events before the final `result`. You can inspect a session offline without submitting another task:
+While an answer is streaming, the CLI holds timing lines until the response ends so that they don't break up the text. For `-p`, timing lines go to stderr. `--json` includes `timing` and `timing_summary` events before the final `result`. You can inspect a session offline without submitting another task:
 
 ```powershell
 & $frank timeline                       # latest session here, all submissions

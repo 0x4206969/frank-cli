@@ -117,15 +117,14 @@ bool resize_menu() {
             auto menu = text.substr(pos-stride,stride);
             std::wstring meta(stride,L' ');
             DWORD n = 0;
-            int distance = rect.Right-rect.Left >= 52 && rect.Bottom-rect.Top+1 >= 18 ? 2 : 1;
-            COORD below{0,static_cast<short>(info.dwCursorPosition.Y+distance)};
+            COORD below{0,static_cast<short>(info.dwCursorPosition.Y+1)};
             if (!ReadConsoleOutputCharacterW(out,meta.data(),info.dwSize.X,below,&n)) continue;
             auto hint = text.find(L"Terminal colors");
             if (below.Y == info.srWindow.Bottom && info.dwCursorPosition.X == 6 &&
                 static_cast<size_t>(info.dwCursorPosition.Y) == pos/stride &&
                 hint != text.npos && hint == text.rfind(L"Terminal colors") && text.find(L"/login") != text.npos &&
                 state.find(L"Esc close") == static_cast<size_t>(rect.Right-rect.Left)-wcslen(L"Esc close") &&
-                menu.starts_with(L"→ /theme") && meta.find(L"ctx 0") != meta.npos) return true;
+                menu.starts_with(L"→ /theme") && meta.find(L"project") != meta.npos) return true;
         } while (GetTickCount64() < until);
         return false;
     };
@@ -228,24 +227,23 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     int w = after.srWindow.Right-after.srWindow.Left;
     int h = after.srWindow.Bottom-after.srWindow.Top+1;
     if (visible.find(L"Frank CLI") == visible.npos) return 75;
-    if (w >= 40 && h >= 14) {
-        // The portrait sits to the right of a single column of commands.
-        auto help = visible.find(L"/help    Commands");
-        auto browse = visible.find(L"/browse  Conversation");
-        if (help == visible.npos || browse != help+after.dwSize.X ||
-            visible.find(L"/theme   Colors") != browse+after.dwSize.X) return 110;
+    constexpr int draft = 1, activity = 1, liveDraft = 0;
+    if (visible.find(L"Shortcuts") != visible.npos || visible.find_first_of(L"┌└") != visible.npos ||
+        visible.find(L"● Ready") != visible.npos || visible.find(L"ctx ") != visible.npos) return 110;
+    if (after.dwCursorPosition.Y != after.srWindow.Bottom-draft || after.dwCursorPosition.X != 2 ||
+        !in_dock(L"project")) return 76;
+    if (!resume) {
+        // The portrait stays beside the welcome text, never in the editor.
+        bool portrait = w >= 45 && h >= 16;
+        int header = portrait ? 8 : 1;
+        size_t stride = after.dwSize.X;
         auto art = visible.find_first_of(L"▄▀█");
-        if (art == visible.npos || art%after.dwSize.X <= help%after.dwSize.X+20) return 107;
+        if ((art != visible.npos) != portrait) return 111;
+        if (portrait && (art >= stride || visible.find(L"Frank CLI") != 3*stride+21 ||
+                         visible.find(L"/login")/stride != 4)) return 112;
+        if (w >= 50 && h >= 4 && (!in_dock(L"/ commands",draft) ||
+            visible.substr(header*stride,(h-header-2)*stride).find_first_not_of(L' ') != visible.npos)) return 138;
     }
-    bool divided = h >= 18 && w >= 52;
-    int draft = divided ? 2 : 1;
-    int activity = divided ? 3 : 1;
-    int liveDraft = divided ? draft : 0;
-    if (divided && (!in_dock(L"┌──",3) || !in_dock(L"─┐",3) || !in_dock(L"│ › ",2) ||
-                    !in_dock(L"└──",1) || !in_dock(L"─┘",1) || after.dwCursorPosition.X != 4)) return 138;
-    if (divided && !resume && !in_dock(L"● Ready")) return 108;
-    if (after.dwCursorPosition.Y != after.srWindow.Bottom-draft ||
-        visible.substr(visible.size()-after.dwSize.X).find(L"ctx ") == visible.npos) return 76;
     cursor = committed;
     if (resume && WaitForSingleObject(ready.get(),1000) != WAIT_OBJECT_0) return 46;
     if (!base.empty()) {
@@ -265,14 +263,15 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             Sleep(60);
             if (!type_keys(input,L"\n\r/quit\r\n\tlast line\033[201~") || !expect(L"  last line")) return 82;
             if (!type_keys(input,L"\r") || !expect(L"◇ Fixture title") || !expect(L"│ Fixture detail") || !expect(L"FULL_END") ||
-                !expect(L"exit 1,") || !expect(L"preview.txt") ||
-                !expect(L"Turn 1 · 2 actions · 1 failed") || !expect(L"s task total") || !expect(L"STREAM_SUCCESS") ||
-                !expect(L"Turn 2 · Replied") || !expect(L"s task total")) return 22;
+                !expect(L"exit 1,") || !expect(L"preview.txt") || !expect(L"STREAM_SUCCESS")) return 22;
+            if (!expect(L"1 changed file") || !expect(L"+1") || !expect(L"preview.txt") ||
+                !expect(L"/diff") || !expect(L"Done in")) return 58;
             auto transcript = screen();
+            if (transcript.find(L"Turn 1 ·") != transcript.npos || transcript.find(L"Turn 2 ·") != transcript.npos ||
+                transcript.find(L"s task total") != transcript.npos) return 107;
             auto start = transcript.find(L"› line one");
             if (start == transcript.npos || transcript.find(L"  line two") != start+after.dwSize.X ||
                 transcript.find(L"› line two") != transcript.npos) return 77;
-            if (!expect(L"1 changed file") || !expect(L"+1") || !expect(L"preview.txt") || !expect(L"Done in")) return 58;
             // Browsing history from the middle of a draft restores the caret too.
             committed = cursor;
             if (!type_keys(input,L"ab") || !press(input,VK_LEFT) || !press(input,VK_UP) || !expect(L"› line one")) return 64;
@@ -300,8 +299,10 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_line(input, L"/context") || !expect(L"Working context:")) return 26;
             if (!type_line(input, L"/context snapshot") || !expect(L"Saved context:")) return 27;
             if (!type_line(input, L"/history 1") || !expect(L"STREAM_SUCCESS")) return 25;
+            if (!type_line(input,L"/timeline brief") || !expect(L"Live timings: brief")) return 108;
             if (!type_line(input, L"followup") || !expect(L"RESUME_SUCCESS") ||
-                !expect(L"Turn 3 · Replied") || !ready_prompt(L"Done in")) return 23;
+                !expect(L"Turn 3 · Replied") || !expect(L"s task total") || !ready_prompt(L"Done in")) return 23;
+            if (!type_line(input,L"/timeline off") || !expect(L"Live timings: off")) return 109;
             if (!type_line(input, L"/prompt migrate") || !expect(L"Type yes:") ||
                 !type_line(input, L"yes") || !expect(L"Prompt migrated.")) return 52;
             if (!type_line(input, L"/runtime") || !expect(L"Microsoft FreeHand")) return 53;
@@ -318,8 +319,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
             if (!type_keys(input,L"\033[200~draft\rtesX\033[201~") || !press(input,VK_LEFT) ||
                 !press(input,VK_DELETE) || !type_keys(input,L"t") || !in_dock(L"draft↵test│",liveDraft) ||
                 !type_keys(input,L"\r") || !in_dock(L"1 queued",activity)) return 85;
-            if (divided && (!in_dock(L"Enter steer · Ctrl+Q queue",1) || !in_dock(L"ctx ") ||
-                            !in_dock(L"› Steer Frank",draft))) return 139;
+            if (!in_dock(L"› ↑ recall",liveDraft) || !in_dock(L"[Stop]",activity)) return 139;
             if (!GenerateConsoleCtrlEvent(CTRL_C_EVENT,0) || !expect(L"Interrupted.")) return 86;
             if (!ready_prompt(L"Stopped in")) return 91;
             if (!ready_prompt(L"  test")) return 92;
@@ -330,7 +330,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
                 !press(input,VK_LEFT) || !in_dock(L"n│xt",liveDraft)) return 88;
             if (!click(input,L"[Stop]") || !expect(L"Interrupted.") ||
                 !ready_prompt(L"Stopped in") || !ready_prompt(L"› nxt")) return 89;
-            if (!type_keys(input,L"e\r") || !in_dock(L"ctx ")) return 90;
+            if (!type_keys(input,L"e\r") || !in_dock(L"› Steer or queue",liveDraft)) return 90;
             deadline = GetTickCount64()+5000;
             while (!fs::exists("finishing-marker") && GetTickCount64()<deadline) Sleep(15);
             // Hold Bash open until two prompts have been queued. A slash command
@@ -379,7 +379,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
         !in_dock(L"[Thinking: full]") || !type_keys(input,L"?") || !in_dock(L"› a!?b",draft+1)) return 115;
     if (!click(input,L"[Thinking:") || !click(input,L"[Back]") || !in_dock(L"› a!?b",draft+1)) return 116;
     if (!click(input,L"[Thinking:") || !click(input,L"→ titles",2,true) || !in_dock(L"[Thinking: titles]")) return 117;
-    if (!press(input,VK_ESCAPE) || !type_line(input,L"/mouse off") || !in_dock(divided ? L"┌──────" : L"/ commands",draft+1) ||
+    if (!press(input,VK_ESCAPE) || !type_line(input,L"/mouse off") || !in_dock(L"/ commands",draft) ||
         !GetConsoleMode(input,&actual) || actual != initial) return 118;
     // Some terminals consume Ctrl+V and send the clipboard as key events.
     // Even a trailing CR and a line that looks like a command must stay in the draft.
@@ -390,9 +390,9 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     if (!expect(L"› section 299") || !expect(L"  /quit") || !expect(L"  final") || !press(input,VK_ESCAPE)) return 79;
     cursor = committed;
     // Up/Down keep the preferred column across short rows. The continuation
-    // is indented under the draft, regardless of the surrounding frame.
+    // is indented under the draft without adding shortcut rows.
     if (!type_keys(input,L"abcd\nx\n1234") ||
-        (divided && (!in_dock(L"Enter send · Shift+Enter newline",1) || !in_dock(L"│   x",draft+1))) ||
+        !in_dock(L"  x",draft+1) || !in_dock(L"1234",draft) ||
         !press(input,VK_UP) || !press(input,VK_UP) ||
         !type_keys(input,L"!") || !expect(L"› abcd!")) return 62;
     cursor = committed;
@@ -402,7 +402,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     // A soft-wrapped row has the same navigation as an explicit newline.
     CONSOLE_SCREEN_BUFFER_INFO info{};
     if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE),&info)) return 66;
-    int available = info.srWindow.Right-info.srWindow.Left-(divided ? 6 : 3);
+    int available = info.srWindow.Right-info.srWindow.Left-3;
     if (available < 8 || !type_keys(input,std::wstring(available+3,L'z')) || !press(input,VK_UP) ||
         !type_keys(input,L"!") || !expect(L"› zzz!zzz") || !press(input,VK_ESCAPE)) return 67;
     cursor = committed;

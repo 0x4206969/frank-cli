@@ -522,7 +522,6 @@ int run(Args& a, std::string& id) {
     PromptStatus prompt;
     prompt.project = utf8(cwd.filename());
     if (prompt.project.empty()) prompt.project = utf8(cwd);
-    prompt.outcome = "● Ready";
     std::string operation;
     Json prefs = a.interactive ? project_preferences(a, cwd) : Json::object();
     if (prefs.contains("mouse")) editor.mouse = prefs.at("mouse").get<bool>() ? MouseMode::on : MouseMode::off;
@@ -590,15 +589,6 @@ int run(Args& a, std::string& id) {
         else label += " | $ ?";
         return label;
     };
-    auto update_usage = [&] {
-        if (store) {
-            auto& m = store->meta();
-            prompt.context = m.value("last_context_tokens",0LL);
-            prompt.usage = std::format("{} tok",m.value("input_tokens",0LL)+m.value("output_tokens",0LL));
-            if (cfg.opts.chatgpt) prompt.usage += " · plan";
-            else if (m.value("cost_known",false)) prompt.usage += std::format(" · ${:.4f}",m.value("cost_usd",0.0));
-        }
-    };
     bool advance_queue = false;
     std::string thinking_display = prefs.value("show_thinking","titles");
     auto read_prompt = [&] {
@@ -611,14 +601,11 @@ int run(Args& a, std::string& id) {
         prompt.branch = branch;
         prompt.mode = resuming ? "resume" : "";
         if (persistent) prompt.mode += " persist";
-        prompt.turnStart = {};
-        prompt.context = 0;
-        prompt.usage.clear();
+        prompt.taskStart = {};
         prompt.followup = store || resuming;
-        update_usage();
         auto task = editor.read(interrupts.token(),style,prompt,advance_queue,last_tool);
         advance_queue = false;
-        prompt.outcome = "● Ready";
+        prompt.outcome.clear();
         prompt.failed = false;
         return task;
     };
@@ -766,14 +753,14 @@ int run(Args& a, std::string& id) {
             return;
         }
         if (ui && kind == "meter") {
-            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-turn.started);
-            auto round = std::chrono::milliseconds(event.value("round_ms",elapsed.count()));
-            update_usage();
-            footer.hide();
-            style.turn(event.at("turn").get<int64_t>(),turn.actions,turn.failed,turn.replied,round,
-                       std::chrono::milliseconds(event.value("task_ms",round.count())));
+            if (timing_mode != "off") {
+                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-turn.started);
+                auto round = std::chrono::milliseconds(event.value("round_ms",elapsed.count()));
+                footer.hide();
+                style.turn(event.at("turn").get<int64_t>(),turn.actions,turn.failed,turn.replied,round,
+                           std::chrono::milliseconds(event.value("task_ms",round.count())));
+            }
             turn = {};
-            prompt.turnStart = turn.started;
             footer.show(prompt,"Thinking",true);
             return;
         }
@@ -835,10 +822,9 @@ int run(Args& a, std::string& id) {
     };
     if (a.interactive) {
         if (ui) {
-            style.header(prompt.project, branch_label(), FRANK_VERSION, login_status(a.home,true));
+            style.header(FRANK_VERSION, login_status(a.home,true));
         } else {
             write("\n  Frank  " FRANK_VERSION "   /   " + utf8(cwd) + "\n", true, Ink::heading);
-            write("  /model   /thinking   /persist   /context   /timeline   /help   /quit\n", true, Ink::muted);
             write("  " + status() + "\n\n", true);
             write(login_status(a.home), true, Ink::muted);
         }
@@ -1245,10 +1231,7 @@ int run(Args& a, std::string& id) {
                 open_workspace = [&]() -> Workspace& { return workspace.emplace(a.home, cwd, id); };
             turn = {};
             if (ui) {
-                prompt.turnStart = turn.started;
-                prompt.model = cfg.opts.model;
-                prompt.effort = cfg.opts.thinking;
-                update_usage();
+                prompt.taskStart = turn.started;
                 footer.show(prompt,"Thinking",true);
             }
             operation.clear();

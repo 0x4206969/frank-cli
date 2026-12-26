@@ -20,22 +20,19 @@ struct Palette;
 const wchar_t* titanium_ink(Ink ink);
 
 struct PromptStatus {
-    std::string model, effort, project, branch, mode, usage, outcome;
+    std::string model, effort, project, branch, mode, outcome;
     std::string summaries;
-    int64_t context = 0;
-    std::chrono::steady_clock::time_point turnStart{};
+    std::chrono::steady_clock::time_point taskStart{};
     bool failed = false, followup = false;
 };
 
-// Share the bottom status line with the editor. Activity occupies the row
-// above it; neither belongs to the scrolling transcript.
+// Activity and a live draft stay outside the scrolling transcript.
 class Footer {
     bool enabled_, color_;
     std::mutex mutex_;
     std::condition_variable_any wake_;
     std::wstring label_, preview_, toolOutput_;
     bool runningTool_ = false, peek_ = false;
-    PromptStatus status_;
     int row_ = -1, bottom_ = -1, width_ = 0;
     unsigned frame_ = 0;
     std::chrono::steady_clock::time_point started_;
@@ -44,7 +41,7 @@ class Footer {
     bool mouse_ = false;
     MouseMap controls_;
     std::jthread worker_;
-    void paint(bool force = false);
+    void paint();
     void erase();
 public:
     Footer(bool enabled, bool color);
@@ -77,7 +74,7 @@ public:
     }
     const Palette& palette() const;
     bool styled() const { return vt_ && !contrast_; }
-    void header(const std::string& project, const std::string& branch, std::string_view version, std::string_view connection) const;
+    void header(std::string_view version, std::string_view connection) const;
     void operation(const std::string& name, const std::string& result) const;
     void turn(int64_t number, size_t actions, size_t failed, bool replied, std::chrono::milliseconds elapsed,
               std::chrono::milliseconds task) const;
