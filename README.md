@@ -1,60 +1,100 @@
-<img src="assets/frank.svg" align="right" width="162" alt="Frank Reynolds wearing round sunglasses and a gold chain">
+<h1 align="center">Frank CLI</h1>
 
-# Frank
+<p align="center">A native Windows coding agent for PowerShell.</p>
 
-[![Frank CLI](https://github.com/0x4206969/frank-cli/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/0x4206969/frank-cli/actions/workflows/windows.yml)
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/guide.md">User guide</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="LICENSE">MIT license</a>
+</p>
 
-**A native Windows coding agent for PowerShell.** Frank runs commands through Git Bash, keeps an editable session history, and lets you pick up where you left off.
+![Frank CLI welcome screen with the pixel portrait, sign-in hint, and an empty prompt above the model, project, and Git branch](assets/frank-terminal.png)
 
-Frank is an independent C++20 port built on **[Microsoft’s FreeHand research](https://arxiv.org/abs/2612.02442)** and [reference implementation](https://github.com/microsoft/FreeHand). It is not a Microsoft product. See [research credits](NOTICE.md) and the [MIT license](LICENSE).
+Ask Frank to trace a bug, edit files, or run tests. You can inspect command output as it runs, steer the next step, and resume a session later with its editable history intact.
 
-The executable runs without Python, Node.js, or WSL.
+Frank runs commands through Git Bash. The native C++20 executable runs without Python, Node.js, or WSL.
 
-While the agent works, **Enter** steers its next step and **Ctrl+Q** (or **Ctrl+Enter**) queues a new task. Use **Ctrl+R** to search previous prompts and **Ctrl+O** to peek at command output. See the guide for [interactive controls](docs/guide.md#interactive-controls), [context budgets](docs/guide.md#context-budgets), [editor integration (ACP)](docs/guide.md#editor-integration-acp) and [MCP tools](docs/guide.md#mcp-tools).
+## Quick start
 
-## Testing the Windows release candidate
+**Windows 11 x64 · 1.0.0-rc.1** — This unsigned release candidate is for testing. Use a disposable project and a separate `FRANK_HOME`.
 
-This branch targets **1.0.0-rc.1**, not a stable release. See the [changelog](CHANGELOG.md) for snapshot coverage changes and the [guide](docs/guide.md#optional-per-user-zip-installation) for installation and rollback. Use a disposable project and a separate `FRANK_HOME`. The Windows build is unsigned.
+### 1. Get the executable
 
-## Build and run
+Install [Git for Windows](https://gitforwindows.org/). If you already have the ZIP, [verify and extract it](docs/guide.md#optional-per-user-zip-installation), then set `$frank` to the full path of `frank.exe` in PowerShell.
 
-Install [Git for Windows](https://gitforwindows.org/), Visual Studio 2022 Build Tools with **Desktop development with C++** and a Windows SDK, CMake 3.25+, Ninja, and vcpkg. The test suite also requires Node.js 22+.
-
-From the repository root in PowerShell:
+To **build from source**, install the tools listed below, then run these commands from the repository root in PowerShell:
 
 ```powershell
 .\build.ps1
 $frank = (Resolve-Path .\out\windows\frank.exe).Path
-& $frank doctor
 ```
 
-The build runs the offline tests. Use `-SkipTests` to build without Node.js or `-Package` to create a ZIP.
+<details>
+<summary>Build requirements and options</summary>
 
-## Quick start
+- Visual Studio 2022 Build Tools with **Desktop development with C++** and a Windows SDK
+- CMake 3.25+, Ninja, and vcpkg
+- Node.js 22+ for the offline tests, which run by default
+
+Use `-SkipTests` to build without Node.js or `-Package` to create a ZIP.
+
+[Build instructions](docs/guide.md#build-from-source) · [Windows CI](https://github.com/0x4206969/frank-cli/actions/workflows/windows.yml)
+
+</details>
+
+### 2. Open a project
 
 > [!IMPORTANT]
-> Commands run as your Windows user, **without a sandbox**. They can change files and access the network. Your provider receives the conversation and tool output. Usage charges may apply.
+> Commands run as your Windows user **without a sandbox**. They can change files and access the network. Your provider receives the conversation and tool output. Usage charges may apply.
 
-In the same PowerShell window, switch to a project you trust and run `& $frank`. Type `/login` to sign in with an eligible ChatGPT account or an OpenAI API key. Use `/trust` to approve the project, `/help` to list commands, and `/quit` to exit.
+In the same PowerShell window, switch to your test project. `doctor` checks your setup offline.
 
-From the source checkout, `./start.ps1 -Project 'D:\Projects\My App'` opens another project and remembers its conversation.
+```powershell
+$env:FRANK_HOME = "$env:LOCALAPPDATA\FrankCLI-Preview"
+Set-Location 'D:\Projects\My Test App'  # Replace with your project path
+& $frank doctor
+& $frank
+```
 
-After approving the project, you can also run tasks from PowerShell:
+### 3. Start a task
+
+At the `›` prompt, type `/login` to sign in with an eligible ChatGPT account or an OpenAI API key. Use `/trust` to approve the current project, then try:
+
+```text
+How do I run the tests in this project? Show me the command without running it.
+```
+
+Type `/help` to explore commands or `/quit` to return to PowerShell.
+
+## Working with Frank
+
+| Action | Shortcut or command |
+| :--- | :--- |
+| Steer the next step while Frank works | `Enter` |
+| Queue a separate task | `Ctrl+Q` or `Ctrl+Enter` |
+| Search prompts in this session | `Ctrl+R` |
+| Peek at command output | `Ctrl+O` |
+| Review file changes | `/diff` |
+| Start fresh without deleting history | `/new` |
+
+You can also run a task directly from PowerShell. Use `-c` to continue the latest session in the current project.
 
 ```powershell
 & $frank -p 'Run the unit tests and summarize any failures.'
 & $frank -c -p 'Fix the first failure and rerun that test.'
 ```
 
+From a source checkout, `.\start.ps1 -Project 'D:\Projects\My Test App'` opens a project and remembers its conversation between launches.
+
 ## Documentation
 
-- [User guide](docs/guide.md) — installation, configuration, commands, and recovery
-- [Compatibility with Microsoft FreeHand](research/fidelity.md) — shared behavior and known differences
-- [Benchmarks](tests/compare-runtime.md) — paired offline tests against the upstream runtime
-- [Research toolkit](research/README.md) — paper profile and evaluation methods
+- **Using Frank** — [Interactive controls](docs/guide.md#interactive-controls) · [Configuration](docs/guide.md#configuration) · [Context budgets](docs/guide.md#context-budgets) · [Sessions and recovery](docs/guide.md#sessions-and-recovery)
+- **Integrations** — [Editor integration (ACP)](docs/guide.md#editor-integration-acp) · [MCP tools](docs/guide.md#mcp-tools)
+- **Research** — [FreeHand compatibility](research/fidelity.md) · [Benchmarks](tests/compare-runtime.md) · [Evaluation toolkit](research/README.md)
 
-## Name and attribution
+Upgrading from `fhwin`? Frank reuses the existing Windows data directory when no new one exists and no override is set. See [configuration](docs/guide.md#configuration).
 
-The project is **Frank**, the command is `frank`, and the repository is `frank-cli`. The mascot is an original illustration of Frank Reynolds from *It’s Always Sunny in Philadelphia*. This independent project is not affiliated with the show, its cast, or its rights holders.
+---
 
-Upgrading from `fhwin`? Frank reuses the existing Windows data directory when no new one exists. No session or credential migration is required. See the [configuration guide](docs/guide.md#configuration).
+Frank is an independent port of [Microsoft FreeHand](https://github.com/microsoft/FreeHand), not a Microsoft product. [Research paper](https://arxiv.org/abs/2612.02442) · [Credits and mascot attribution](NOTICE.md)
