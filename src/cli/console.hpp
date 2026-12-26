@@ -77,7 +77,7 @@ public:
     }
     const Palette& palette() const;
     bool styled() const { return vt_ && !contrast_; }
-    void header(const std::string& project, std::string_view version, std::string_view connection) const;
+    void header(const std::string& project, const std::string& branch, std::string_view version, std::string_view connection) const;
     void operation(const std::string& name, const std::string& result) const;
     void turn(int64_t number, size_t actions, size_t failed, bool replied, std::chrono::milliseconds elapsed,
               std::chrono::milliseconds task) const;

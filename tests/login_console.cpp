@@ -227,24 +227,23 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
         visible.find(L"PowerShell startup") != visible.npos || visible.find(L"STALE") != visible.npos) return 75;
     int w = after.srWindow.Right-after.srWindow.Left;
     int h = after.srWindow.Bottom-after.srWindow.Top+1;
-    if (w >= 32 && h >= 14) {
-        bool full = w >= 61;
-        auto indent = (w-(full ? 59 : w < 44 ? w : 44))/2;
-        size_t logo = (h >= 18 ? after.dwSize.X : 0)+indent;
-        auto art = std::wstring_view(visible).substr(logo);
-        if (!art.starts_with(L" ▄████▀▀▀▀████▄ ") && !art.starts_with(L"      ▄▄▄▄      ")) return 107;
-        if (full) {
-            if (visible.find(L"██████  █████▄  ▄████▄") != logo+after.dwSize.X+20) return 108;
-        } else if (visible.find(L"Frank") != logo+2*after.dwSize.X+18) return 109;
-        if (h >= 18 && w >= 50 && (visible.find(L"/help  Commands") == visible.npos ||
-            visible.find(L"/browse  Conversation") == visible.npos)) return 110;
-    } else if (!visible.starts_with(L"Frank")) return 75;
+    if (visible.find(L"Frank CLI") == visible.npos) return 75;
+    if (w >= 40 && h >= 14) {
+        // The portrait sits to the right of a single column of commands.
+        auto help = visible.find(L"/help    Commands");
+        auto browse = visible.find(L"/browse  Conversation");
+        if (help == visible.npos || browse != help+after.dwSize.X ||
+            visible.find(L"/theme   Colors") != browse+after.dwSize.X) return 110;
+        auto art = visible.find_first_of(L"▄▀█");
+        if (art == visible.npos || art%after.dwSize.X <= help%after.dwSize.X+20) return 107;
+    }
     bool divided = h >= 18 && w >= 52;
     int draft = divided ? 2 : 1;
     int activity = divided ? 3 : 1;
     int liveDraft = divided ? draft : 0;
-    if (divided && (!in_dock(L"──  Enter send · Shift+Enter newline",1) ||
-                    !in_dock(L"Ready  ──",3) || !in_dock(L"/ commands",3))) return 138;
+    if (divided && (!in_dock(L"┌──",3) || !in_dock(L"─┐",3) || !in_dock(L"│ › ",2) ||
+                    !in_dock(L"└──",1) || !in_dock(L"─┘",1) || after.dwCursorPosition.X != 4)) return 138;
+    if (divided && !resume && !in_dock(L"● Ready")) return 108;
     if (after.dwCursorPosition.Y != after.srWindow.Bottom-draft ||
         visible.substr(visible.size()-after.dwSize.X).find(L"ctx ") == visible.npos) return 76;
     cursor = committed;
@@ -380,7 +379,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
         !in_dock(L"[Thinking: full]") || !type_keys(input,L"?") || !in_dock(L"› a!?b",draft+1)) return 115;
     if (!click(input,L"[Thinking:") || !click(input,L"[Back]") || !in_dock(L"› a!?b",draft+1)) return 116;
     if (!click(input,L"[Thinking:") || !click(input,L"→ titles",2,true) || !in_dock(L"[Thinking: titles]")) return 117;
-    if (!press(input,VK_ESCAPE) || !type_line(input,L"/mouse off") || !in_dock(L"/ commands",draft+1) ||
+    if (!press(input,VK_ESCAPE) || !type_line(input,L"/mouse off") || !in_dock(divided ? L"┌──────" : L"/ commands",draft+1) ||
         !GetConsoleMode(input,&actual) || actual != initial) return 118;
     // Some terminals consume Ctrl+V and send the clipboard as key events.
     // Even a trailing CR and a line that looks like a command must stay in the draft.
@@ -391,8 +390,10 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     if (!expect(L"› section 299") || !expect(L"  /quit") || !expect(L"  final") || !press(input,VK_ESCAPE)) return 79;
     cursor = committed;
     // Up/Down keep the preferred column across short rows. The continuation
-    // is indented under the draft, with no vertical or horizontal borders.
-    if (!type_keys(input,L"abcd\nx\n1234") || !press(input,VK_UP) || !press(input,VK_UP) ||
+    // is indented under the draft, regardless of the surrounding frame.
+    if (!type_keys(input,L"abcd\nx\n1234") ||
+        (divided && (!in_dock(L"Enter send · Shift+Enter newline",1) || !in_dock(L"│   x",draft+1))) ||
+        !press(input,VK_UP) || !press(input,VK_UP) ||
         !type_keys(input,L"!") || !expect(L"› abcd!")) return 62;
     cursor = committed;
     if (!press(input,VK_DOWN) || !press(input,VK_DOWN) || !type_keys(input,L"?") ||
@@ -401,7 +402,7 @@ int exercise(const std::wstring& cli, std::wstring base, bool resume = false) {
     // A soft-wrapped row has the same navigation as an explicit newline.
     CONSOLE_SCREEN_BUFFER_INFO info{};
     if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE),&info)) return 66;
-    int available = info.srWindow.Right-info.srWindow.Left-3;
+    int available = info.srWindow.Right-info.srWindow.Left-(divided ? 6 : 3);
     if (available < 8 || !type_keys(input,std::wstring(available+3,L'z')) || !press(input,VK_UP) ||
         !type_keys(input,L"!") || !expect(L"› zzz!zzz") || !press(input,VK_ESCAPE)) return 67;
     cursor = committed;

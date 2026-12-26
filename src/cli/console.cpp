@@ -169,6 +169,11 @@ struct Row {
             hint.remove_prefix(end+3);
         }
     }
+    // Append a reserved edge outside the content budget. This keeps the
+    // border clear of input, completion labels and clickable controls.
+    void edge(const wchar_t* code, std::wstring_view text) {
+        pad(); tint(code); data += text;
+    }
     void end(bool newline = true) {
         tint(L"\033[0m");
         if (newline) data += L'\n';
@@ -208,8 +213,8 @@ struct Buttons {
     }
 };
 // Frank's sunglasses portrait. Each terminal cell holds two vertical pixels.
-void portrait(Row& row, int y) {
-    static constexpr std::string_view pixels[] = {
+void portrait(Row& row, int y, int size) {
+    static constexpr std::string_view small[] = {
         "..444444444444..",
         ".44444000044444.",
         "4444005533004444",
@@ -227,11 +232,74 @@ void portrait(Row& row, int y) {
         "0011004224001100",
         ".00010044001000."
     };
+    static constexpr std::string_view medium[] = {
+        ".........444444.........",
+        "......444400004444......",
+        ".....44000555300044.....",
+        "....4403555533322044....",
+        "...440355333333322044...",
+        "..40403333333333320404..",
+        "..40033333333333333004..",
+        ".4010333333333333330104.",
+        ".0110300000330000030110.",
+        "401100000000000000001104",
+        "400000551003300551000004",
+        "402300510003300510003204",
+        "402330000033330000033204",
+        "440233333323323333332044",
+        "444023333332233330032044",
+        ".4402333300000005503044.",
+        ".4440233305555550030444.",
+        "..44002333000000320044..",
+        "..40100233333333200104..",
+        ".0011100022222200011100.",
+        "001110004000000400011100",
+        "011011104433334401110110",
+        ".0011010044444400101100.",
+        "....0000000440000000...."
+    };
+    static constexpr std::string_view large[] = {
+        "............44444444............",
+        ".........44444444444444.........",
+        ".......444444000000444444.......",
+        "......44440003555330004444......",
+        ".....4440035555533322300444.....",
+        "....444033555333333332230444....",
+        "...44403355333333333332230444...",
+        "..4044033333333333333322304404..",
+        "..4000333333333333333332230004..",
+        ".401003333333333333333332300104.",
+        ".401103333333333333333332301104.",
+        ".001003300000033330000002300100.",
+        "40111000000000000000000000011104",
+        "44010000155510000001555100001044",
+        "44000200155100033001551000200044",
+        "44023200151000033001510000232044",
+        "44023230000000333320000003232044",
+        "44402233000003333332000033220444",
+        "44440233333333233332333333204444",
+        "44444023333333322223330032044444",
+        ".444402333333333333300303204444.",
+        ".444440233300000000055302044444.",
+        ".444444023230555555503020444444.",
+        "..4444000233230000003200004444..",
+        "..4440110023233333332000110444..",
+        "...00011100222222220200111000...",
+        ".001111100400000000004001111100.",
+        "00111100004423333332440000111100",
+        "01111011100442333324400111011110",
+        "01111101100044443344000110111110",
+        "..0011101100003443000011011100..",
+        ".....0000000000440000000000....."
+    };
     static constexpr const wchar_t* rgb[] = {
         L"33;29;39", L"81;73;88", L"210;122;75", L"242;168;114", L"255;206;60", L"255;249;228"
     };
+    // Each size has its own highlights, lenses and grin. Resampling
+    // these few pixels at terminal resolution loses the expression.
+    auto pixels = size == 32 ? large : size == 24 ? medium : small;
     auto top = pixels[2*y], bottom = pixels[2*y+1];
-    for (size_t x = 0; x < top.size(); ++x) {
+    for (int x = 0; x < size; ++x) {
         char a = top[x], b = bottom[x];
         if (!row.color) {
             // Keep the dark outlines and lenses in monochrome terminals.
@@ -246,7 +314,7 @@ void portrait(Row& row, int y) {
         }
     }
     row.tint(L"\033[0m");
-    row.left -= static_cast<int>(top.size());
+    row.left -= size;
 }
 void metadata(Row& meta, const PromptStatus& status, const Palette& p, MouseMap* controls = nullptr, int y = 0) {
     int w = meta.left;
@@ -523,7 +591,7 @@ const wchar_t* titanium_ink(Ink ink) {
     return L"";
 }
 
-void ConsoleStyle::header(const std::string& project, std::string_view version, std::string_view connection) const {
+void ConsoleStyle::header(const std::string& project, const std::string& branch, std::string_view version, std::string_view connection) const {
     // Start the interactive UI at the top of a clean viewport. Do not send
     // erase-scrollback (3J) or change the project's saved conversation.
     if (vt_) print(L"\033[2J\033[H");
@@ -535,73 +603,91 @@ void ConsoleStyle::header(const std::string& project, std::string_view version, 
         }
     }
     const auto& p = palette();
-    // Center one fixed-width block, not each line: a long project name must
-    // never move the portrait or push the sign-in action off the screen.
-    static constexpr std::wstring_view lettering[] = {
-        L"██████  █████▄  ▄████▄  ██   ██  ██  ██",
-        L"██▄▄    ██▄▄██  ██▄▄██  ███▄ ██  ██▄██▀",
-        L"██▀▀    ██▀██▄  ██▀▀██  ██ ▀███  ██▀██▄",
-        L"██      ██  ██  ██  ██  ██   ██  ██  ██"
-    };
-    const wchar_t* shades[] = {
-        L"\033[38;2;255;230;155m", p.accent, p.mark, L"\033[38;2;243;160;65m"
-    };
     CONSOLE_SCREEN_BUFFER_INFO screen{};
     int w = columns();
     int h = GetConsoleScreenBufferInfo(output(),&screen) ? screen.srWindow.Bottom-screen.srWindow.Top+1 : 0;
-    constexpr int fullWidth = 16+4+static_cast<int>(lettering[0].size());
-    bool art = w >= 32 && h >= 14;
-    bool full = art && w >= fullWidth+2;
-    int block = full ? fullWidth : art ? std::min(w,44) : w;
-    std::vector<Row> rows(art ? 8 : 2,Row(styled(),block));
-    if (art) {
-        if (h >= 18) print(L"\n");
-        for (int y = 0; y < 8; ++y) {
-            rows[y].data.append((w-block)/2,L' ');
-            portrait(rows[y],y);
-            rows[y].add(p.text,full ? L"    " : L"  ");
-        }
-    }
     auto release = L"v" + widen(version);
-    int projectLine = full ? 5 : art ? 3 : 0;
-    auto& info = rows[projectLine];
-    if (full) {
-        for (int i = 0; i < 4; ++i) rows[i+1].add(violet_ ? p.mark : shades[i],lettering[i]);
-        info.add(p.muted,release);
-    } else {
-        auto& title = rows[art ? 2 : 0];
-        title.add(p.mark,L"Frank");
-        if (title.left >= width(release)+2) title.add(p.muted,L"  " + release);
-    }
-    if (art && !full) info.clipped(p.accent,widen(project));
-    else if (info.left >= 7) {
-        info.add(p.rule,L"  /  ");
-        info.clipped(p.accent,widen(project));
-    }
-    auto& account = rows[projectLine+1];
     auto label = widen(connection);
     std::wstring_view action = label.ends_with(L"/login") ? L"/login" : L"/status";
-    if (width(label) <= account.left && label.ends_with(action))
-        account.add(p.muted,label.substr(0,label.size()-action.size()));
-    account.add(p.accent,action);
-    for (auto& row : rows) row.end();
+    auto account = [&](Row& row) {
+        if (width(label) <= row.left && label.ends_with(action))
+            row.add(p.muted,label.substr(0,label.size()-action.size()));
+        row.add(p.accent,action);
+    };
+    auto title = [&](Row& row) {
+        row.add(p.accent,L"Frank CLI");
+        if (row.left >= width(release)+2) row.add(p.rule,L"  " + release);
+    };
+    if (w < 40 || h < 14) {
+        Row name(styled(),w), login(styled(),w);
+        title(name);
+        if (name.left >= 7) { name.add(p.rule,L"  /  "); name.clipped(p.text,widen(project)); }
+        account(login);
+        name.end(); login.end();
+        return;
+    }
 
-    if (art && h >= 18 && w >= 50) {
-        // Static launch points, not buttons: keep terminal selection free.
-        print(L"\n");
-        Row links(styled(),w);
-        auto link = [&](std::wstring_view key, std::wstring_view description) {
-            std::wstring_view gap = links.data.empty() ? L"" : L"    ·    ";
-            if (links.left < width(gap)+width(key)+width(description)) return;
-            links.add(p.rule,gap);
-            links.add(p.accent,key);
-            links.add(p.muted,description);
+    // Keep the introduction in normal scrollback. Clamp the left column
+    // before drawing the sprite: long branches never displace the artwork.
+    int size = w >= 74 && h >= 24 ? 32 : w >= 60 && h >= 19 ? 24 : 16;
+    int inset = w >= 60 ? 3 : 1;
+    int left = std::min(w-size,std::max(28,w*7/10-size/2));
+    int height = std::min(24,h-(roomy(w,h) ? 5 : 4));
+    int top = (height-size/2)/2;
+    int start = std::max(0,(height-11)/3);
+    int folder = start+(height >= 16 ? 4 : 2);
+    int links = folder+(height >= 14 ? 5 : 4);
+    std::vector<Row> rows(height,Row(styled(),left-2));
+    for (auto& row : rows) row.add(p.text,std::wstring(inset,L' '));
+    title(rows[start]);
+    rows[folder].clipped(p.text,widen(project));
+    auto& git = rows[folder+1];
+    if (!branch.empty()) {
+        git.add(p.success,L"└─ ");
+        git.clipped(p.muted,widen(branch));
+    }
+    auto& login = rows[folder+1+int(!branch.empty())];
+    if (login.left >= width(label)+2) {
+        if (action == L"/login") login.add(p.muted,L"○ ");
+        else login.add(p.success,L"✓ ");
+    }
+    account(login);
+    rows[links].add(p.text,L"Shortcuts");
+    auto link = [&](int y, std::wstring_view key, std::wstring_view description) {
+        rows[y].add(p.accent,key);
+        rows[y].clipped(p.muted,description);
+    };
+    link(links+1,L"/help",  L"    Commands");
+    link(links+2,L"/browse",L"  Conversation");
+    link(links+3,L"/theme", L"   Colors");
+
+    for (int y = 0; y < height; ++y) {
+        auto& row = rows[y];
+        row.left += w-(left-2);
+        // A sparse scatter around the silhouette, never over text or art.
+        auto star = [&](int x, const wchar_t* ink, std::wstring_view glyph) {
+            if (x < w-row.left+2 || x >= w-1) return;
+            row.pad(w-x); row.add(ink,glyph);
         };
-        link(L"/help",L"  Commands");
-        link(L"/browse",L"  Conversation");
-        link(L"/theme",L"  Colors");
-        links.data.insert(0,links.left/2,L' ');
-        links.end();
+        int dy = y-top;
+        if (w >= 60) {
+            if (dy == 1) star(left-5,p.accent,L"+");
+            if (dy == 3) star(left-9,p.rule,L"·");
+            if (dy == size/2-3) star(left-6,p.rule,L"·");
+            if (dy == size/2) star(left-2,p.muted,L"+");
+        }
+        if (dy >= 0 && dy < size/2) {
+            row.pad(w-left);
+            portrait(row,dy,size);
+        }
+        if (w >= 60) {
+            if (dy == -1) star(left+size-3,p.muted,L"·");
+            if (dy == 2) star(left+size+3,p.muted,L"+");
+            if (dy == size/2-5) star(left+size+5,p.rule,L"·");
+            if (dy == size/2-1) star(left+size+1,p.accent,L"+");
+            if (dy == size/2+1) star(left+size-5,p.rule,L"·");
+        }
+        row.end();
     }
 }
 void ConsoleStyle::operation(const std::string& name, const std::string& result) const {
@@ -1064,7 +1150,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
     // and may scroll it up before the first resize notification arrives.
     // Locate the status row above the live caret instead of erasing at stale
     // coordinates. Only inspect the strip that could contain the old frame.
-    int caretOffset = 0, caretX = 0;
+    int caretOffset = 0, caretX = 0, textX = 2;
     auto relocate = [&](const CONSOLE_SCREEN_BUFFER_INFO& info) {
         int width = info.dwSize.X;
         int start = info.dwCursorPosition.Y;
@@ -1165,7 +1251,11 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         int menu = outputPreview.empty() ? std::min(static_cast<int>(choices),room) : static_cast<int>(lines.size());
         menuVisible = !matches.empty() && menu > 0;
         int capacity = std::min(5,h-extras-menu);
-        layout.wrap(text,cursor,std::max(2,w-3));
+        // Popovers retain the flat menu layout. Reserve both sides of the
+        // frame and a blank cell for the caret at the end of a full line.
+        bool framed = divided && !menu && !searching && outputPreview.empty() && cycle.empty();
+        textX = framed ? 4 : 2;
+        layout.wrap(text,cursor,std::max(2,w-textX-(framed ? 2 : 1)));
         int visible = std::min(capacity,layout.count());
         int firstLine = std::clamp(layout.line-visible/2,0,layout.count()-visible);
         int rows = extras+visible+menu;
@@ -1188,7 +1278,9 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         auto heading = searching ? (hits.empty() ? std::wstring(L" No matching prompts") : L" Prompt history")
                      : !outputPreview.empty() ? L" Last tool output"
                      : outcome;
-        marker = details ? heading.substr(0,w) : L"› ";
+        bool quiet = framed && !capture.active && !review && !status.followup &&
+                     !status.failed && lastTool.empty() && visible == layout.count();
+        marker = framed ? L"┌──" : details ? heading.substr(0,w) : L"› ";
         controls.begin(info);
         int y = top;
         // Submit the frame as one write. Explicit line endings retire old
@@ -1200,8 +1292,10 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         };
         // Keep the terminal background on every composer row, including padding.
         if (details) {
-            Row state(color,w);
-            state.add(searching || !outputPreview.empty() ? p.accent : status.failed ? p.error : p.success,heading);
+            int end = framed ? 3 : 0;
+            Row state(color,w-end);
+            if (framed) state.add(p.rule,L"┌──");
+            if (!quiet) state.add(searching || !outputPreview.empty() ? p.accent : status.failed ? p.error : p.success,heading);
             if (menu && choices) {
                 auto count = std::format(L"  {}/{}",selected+1,choices);
                 // Keep the task outcome visible even if a pending /command
@@ -1212,7 +1306,8 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
                 auto position = std::format(L"  {}/{}",layout.line+1,layout.count());
                 if (width(position) <= state.left) state.add(p.muted,position);
             }
-            if (capture.active) {
+            if (quiet) state.add(p.rule,std::wstring(state.left,L'─'));
+            else if (capture.active) {
                 Buttons buttons(state.left-1);
                 if (searching || menu || !outputPreview.empty() || !cycle.empty()) {
                     buttons.add(Action::close,L"[Close]");
@@ -1226,7 +1321,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
                     buttons.add(Action::history,L"[History]");
                 }
                 state.rule(p,buttons.used);
-                buttons.draw(state,w,y,p,controls);
+                buttons.draw(state,w-end,y,p,controls);
             } else if (searching) state.shortcuts(p,{L"↑↓ select · Enter edit · Esc cancel",L"Enter edit · Esc cancel",L"Esc cancel"});
             else if (!outputPreview.empty()) state.shortcuts(p,{L"Ctrl+O hide · /tools last for more",L"Ctrl+O hide"});
             else if (menu) state.shortcuts(p,{L"↑↓ select · Tab complete · Esc close",L"Tab complete · Esc close",L"Tab · Esc close",L"Tab · Esc"});
@@ -1237,6 +1332,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
                 else state.shortcuts(p,{L"/ commands · Ctrl+R history",L"/ commands"});
             } else if (!text.starts_with(L'/')) state.shortcuts(p,{editHint,L"Shift+Enter newline"});
             else state.rule(p);
+            if (framed) state.edge(p.rule,quiet ? L"──┐" : L" ─┐");
             paint(state);
             size_t start = menu && selected >= static_cast<size_t>(menu) ? selected+1-menu : 0;
             for (int i = 0; i < menu; ++i) {
@@ -1282,7 +1378,8 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
         int inputY = y+layout.line-firstLine;
         for (int i = firstLine; i < firstLine+visible; ++i) {
             if (capture.active) controls.add(y,0,w,{Action::caret,static_cast<size_t>(i)});
-            Row entry(color,w);
+            Row entry(color,w-int(framed));
+            if (framed) entry.add(p.rule,L"│ ");
             entry.add(p.mark,i == firstLine ? L"› " : L"  ");
             auto view = layout.row(text,i);
             if (!view.empty() && IS_HIGH_SURROGATE(view.back())) view.remove_suffix(1);
@@ -1291,25 +1388,30 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
                 if (width(label) > entry.left) label = entry.left >= 13 ? L"Ask Frank…" : L"Ask…";
                 entry.clipped(p.muted,label);
             } else entry.add(p.text,view);
+            if (framed) entry.edge(p.rule,L"│");
             paint(entry);
         }
         std::wstring_view hint;
         if (!searching && !menu && outputPreview.empty() && cycle.empty())
             hint = command_draft(text) ? L"Enter run · Esc clear" : editHint;
         if (divided) {
-            Row lower(color,w);
+            Row lower(color,w-(framed ? 3 : 0));
+            if (framed) lower.add(p.rule,L"└");
+            if (quiet && text.empty()) hint = {};
             lower.shortcuts(p,{hint},false);
+            if (framed) lower.edge(p.rule,hint.empty() ? L"──┘" : L" ─┘");
             paint(lower);
         }
         if (details) {
             Row meta(color,w);
+            if (quiet) meta.add(p.success,heading+L" ");
             metadata(meta,status,p,capture.active && !searching ? &controls : nullptr,y);
             paint(meta);
         }
         caretOffset = inputY-top;
         move(0,top);
         print(lastFrame);
-        caretX = std::min({2+layout.column,w,int(info.dwSize.X)-1});
+        caretX = std::min({textX+layout.column,w,int(info.dwSize.X)-1});
         move(caretX,inputY);
     };
     auto submit = [&] {
@@ -1369,7 +1471,7 @@ std::string Editor::read(std::stop_token stop, const ConsoleStyle& style, const 
             case Action::changes: return inspect("/browse diff");
             case Action::more: return inspect("/browse tools");
             case Action::caret:
-                cursor = layout.at(text,static_cast<int>(hit.click.index),std::max(0,m.dwMousePosition.X-2));
+                cursor = layout.at(text,static_cast<int>(hit.click.index),std::max(0,m.dwMousePosition.X-textX));
                 goal = -1; cycle.clear(); draw(false); continue;
             case Action::option:
                 selected = hit.click.index;

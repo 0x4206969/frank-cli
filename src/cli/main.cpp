@@ -835,7 +835,7 @@ int run(Args& a, std::string& id) {
     };
     if (a.interactive) {
         if (ui) {
-            style.header(prompt.project, FRANK_VERSION, login_status(a.home,true));
+            style.header(prompt.project, branch_label(), FRANK_VERSION, login_status(a.home,true));
         } else {
             write("\n  Frank  " FRANK_VERSION "   /   " + utf8(cwd) + "\n", true, Ink::heading);
             write("  /model   /thinking   /persist   /context   /timeline   /help   /quit\n", true, Ink::muted);

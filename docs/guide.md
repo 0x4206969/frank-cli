@@ -69,9 +69,9 @@ Use `-p -` to read UTF-8 input from stdin. In PowerShell 7, for example, run `Ge
 
 Run `frank` from PowerShell in Windows Terminal. Frank uses normal terminal scrollback and text selection. Type `/` to find commands by name or purpose, `/theme` to choose colors, or `/mouse on` to enable clickable controls. Type `/quit` to return to the shell.
 
-![Frank’s terminal with welcome shortcuts, a ruled prompt and a separate model, branch and context line](../assets/frank-terminal.png)
+![Frank CLI with project details and shortcuts on the left, a gold pixel portrait on the right and a framed prompt below](../assets/frank-terminal.png)
 
-**Reading the prompt:** The top line shows the last result or current activity. Type after `›`. At 53 columns and 18 rows or larger, the lower line shows how to send a message or steer a running task. The bottom row shows the model, effort, project, branch and usage as space permits. Shorter or narrower windows drop the lower rule and move an active follow-up into the metadata row while Frank works.
+**Reading the prompt:** The welcome screen shows the project, Git branch when available, sign-in status and shortcuts next to Frank. At 53 columns and 18 rows or larger, type after `›` inside the frame. The lower edge shows keyboard hints as you type. Open suggestions with `/` or search past prompts with Ctrl+R. The status line below shows the model, effort, project, branch and usage as space permits. While a task runs, the top line shows activity and the lower line shows how to steer or queue a follow-up. Smaller windows use a compact prompt.
 
 **Timing and usage:** The timer keeps counting through thinking, writing and running commands, then resets for the next turn. Each completed turn leaves a row below its reply or command descriptions with the turn number, action and failure counts when applicable, and total elapsed time including model and tool time. The final “Done in” time covers the whole task. These rows appear only in the terminal. Context, token counts, and estimated API cost or plan status update when the provider returns usage.
 
