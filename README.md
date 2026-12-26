@@ -12,6 +12,10 @@ The executable runs without Python, Node.js, or WSL.
 
 While the agent works, **Enter** steers its next step and **Ctrl+Q** (or **Ctrl+Enter**) queues a new task. Use **Ctrl+R** to search previous prompts and **Ctrl+O** to peek at command output. See the guide for [interactive controls](docs/guide.md#interactive-controls), [context budgets](docs/guide.md#context-budgets), [editor integration (ACP)](docs/guide.md#editor-integration-acp) and [MCP tools](docs/guide.md#mcp-tools).
 
+## Testing the Windows release candidate
+
+This branch targets **1.0.0-rc.1**, not a stable release. See the [changelog](CHANGELOG.md) for snapshot coverage changes and the [guide](docs/guide.md#optional-per-user-zip-installation) for installation and rollback. Use a disposable project and a separate `FRANK_HOME`. The Windows build is unsigned.
+
 ## Build and run
 
 Install [Git for Windows](https://gitforwindows.org/), Visual Studio 2022 Build Tools with **Desktop development with C++** and a Windows SDK, CMake 3.25+, Ninja, and vcpkg. The test suite also requires Node.js 22+.

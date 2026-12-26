@@ -43,10 +43,16 @@ jobs:
           Expand-Archive $zip $stage
           & "$env:RUNNER_TEMP/scanner/gitleaks.exe" dir --redact --no-banner $stage
           if ($LASTEXITCODE) { throw 'Package secret scan failed' }
-          $exe = Get-ChildItem $stage -Recurse -Filter frank.exe
+          $exe = @(Get-ChildItem $stage -Recurse -Filter frank.exe)
+          if ($exe.Count -ne 1) { throw 'Expected one packaged executable' }
+          $exe = $exe[0]
+          $expected = @(Get-Content cmake/package-files.txt) + @('frank.exe', 'Microsoft-FreeHand-LICENSE.txt', 'pi-mono-LICENSE.txt', 'nlohmann-json-LICENSE.txt')
+          $actual = Get-ChildItem $stage -Force -Recurse -File | ForEach-Object { [IO.Path]::GetRelativePath($exe.DirectoryName,$_.FullName).Replace('\','/') }
+          $delta = Compare-Object $expected $actual -CaseSensitive
+          if ($delta) { $delta | Format-Table; throw 'Unexpected release contents' }
           $env:FHWIN_HOME = "$env:RUNNER_TEMP/frank-benchmark"
           $version = (& $exe.FullName --version).Split(' ')[1]
-          if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$' -or $zip.Name -ne "frank-cli-$version-windows-x64.zip") { throw 'Version mismatch' }
+          if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+(-rc\.[1-9]\d*)?$' -or $zip.Name -ne "frank-cli-$version-windows-x64.zip") { throw 'Version mismatch' }
           & $exe.FullName benchmark --json > out/windows/benchmark.json
           if ($LASTEXITCODE) { throw 'Benchmark failed' }
           "$((Get-FileHash $zip).Hash.ToLower())  $($zip.Name)`n" | Set-Content "$($zip.FullName).sha256" -NoNewline -Encoding ascii
@@ -140,7 +146,9 @@ jobs:
           set -euo pipefail
           sha256sum --check frank-cli-*.zip.sha256
           zip=(frank-cli-*-windows-x64.zip)
-          [[ ${#zip[@]} == 1 && ${zip[0]} =~ ^frank-cli-([0-9]+\.[0-9]+\.[0-9]+)-windows-x64\.zip$ ]]
+          [[ ${#zip[@]} == 1 && ${zip[0]} =~ ^frank-cli-([0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?)-windows-x64\.zip$ ]]
           tag="v${BASH_REMATCH[1]}"
+          flags=()
+          if [[ $tag == *-rc.* ]]; then flags+=(--prerelease); fi
           gh release create "$tag" "${zip[0]}" "${zip[0]}.sha256" --repo "$GITHUB_REPOSITORY" \
-            --draft --target "$GITHUB_SHA" --title "frank $tag" --generate-notes
+            --draft "${flags[@]}" --target "$GITHUB_SHA" --title "frank $tag" --generate-notes

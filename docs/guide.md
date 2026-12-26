@@ -221,6 +221,17 @@ Use `/update evaluate` in a trusted checkout. It builds, runs CTest, then altern
 
 Verify the downloaded ZIP against a trusted checksum before extracting. Run `./install.ps1` **from the extracted package** to install the CLI and worker script under `%LOCALAPPDATA%\Programs\frank`. Launch with `& "$env:LOCALAPPDATA\Programs\frank\frank.ps1"`. Run the installer from a later verified ZIP to switch versions, or `./install.ps1 -Rollback` to select the prior one. Use the same `-Destination` each time if customized. Installs do not edit PATH, require elevation, register services or touch session data. The research toolkit stays in the ZIP. To uninstall, close running copies and remove only the dedicated installation directory. ZIP builds do not run the source updater.
 
+**Check which build will run.** The installer does not modify PATH. Close old Frank sessions with `/quit`. For the default installation:
+
+```powershell
+Get-Command frank -All -ErrorAction SilentlyContinue
+$launcher = "$env:LOCALAPPDATA\Programs\frank\frank.ps1"
+& $launcher --version
+& $launcher doctor
+```
+
+If a different `frank` is first on PATH, use the explicit launcher above. `./start.ps1` and `/update` are for a source checkout, not a ZIP installation. To uninstall, close Frank and remove only the dedicated installation folder after checking its contents. Keep your separate data directory for sessions and recovery. Rollback changes the selected program, not the data it has written. See the [changelog](../CHANGELOG.md) for candidate limitations.
+
 ### Working context (v0.3)
 
 `/history` is the record of prompts and replies. `/context` is the working set sent to the model. Context edits **do not undo workspace changes**, reduce already-billed tokens or remove anything from the separate history archive. Use `frank context [--resume ID] [--json]` for an offline, read-only view of the last checkpoint without credentials or a model call.
@@ -463,7 +474,7 @@ The tests use synthetic responses and a loopback server. They run real Git Bash 
 
 ### Release checks
 
-The Windows workflow scans full history with checksum-pinned Gitleaks, builds and tests the CLI, scans the unpacked ZIP, verifies the version, and uploads a ZIP, SHA-256 sidecar and benchmark JSON. Pushes and pull requests **do not create releases**. To stage a draft after review, run **Windows CLI** manually on `main` with the draft option selected. Only that job gets repository write permission. It rechecks the checksum and requests an unpublished draft for the tested commit. Review the draft, tag and artifacts before publishing manually.
+The Windows workflow scans full history with checksum-pinned Gitleaks, builds and tests the CLI, scans the unpacked ZIP, verifies the version, and uploads a ZIP, SHA-256 sidecar and benchmark JSON. Pushes and pull requests **do not create releases**. To stage a draft after review, run **Frank CLI** manually on `main` with the draft option selected. Only that job gets repository write permission. It rechecks the checksum and requests an unpublished draft for the tested commit. Review the draft, tag and artifacts before publishing manually.
 
 ## Scope
 

@@ -11,7 +11,7 @@ function Must-Fail([scriptblock]$operation) {
 }
 try {
     Copy-Item -LiteralPath $Exe -Destination "$legacy\fhwin.exe"
-    foreach ($file in 'update.ps1','start.ps1','install.ps1','parallel.ps1','README.md','LICENSE','NOTICE.md') { Copy-Item "$src\$file" $root }
+    foreach ($file in 'update.ps1','start.ps1','install.ps1','parallel.ps1','README.md','CHANGELOG.md','LICENSE','NOTICE.md') { Copy-Item "$src\$file" $root }
     $updater = Join-Path $root 'update.ps1'
     # Dot-source in a child scope so fixture paths cannot be replaced by update.ps1's locals.
     & {
@@ -62,11 +62,13 @@ try {
     Copy-Item -LiteralPath $Exe -Destination "$root\frank.exe"
     Copy-Item "$src\src\prompts\Microsoft-FreeHand-LICENSE.txt" $root
     Copy-Item "$src\src\prompts\pi-mono-LICENSE.txt" $root
-    Copy-Item "$src\assets" $root -Recurse
+    foreach ($folder in 'assets','docs','research','tests') { [void][IO.Directory]::CreateDirectory("$root\$folder") }
+    Copy-Item "$src\docs\guide.md" "$root\docs"
     Set-Content "$root\nlohmann-json-LICENSE.txt" -Encoding ascii -Value 'fixture'
     $dest = Join-Path $root 'install'
     & "$root\install.ps1" -Destination $dest
     $initial = (Get-Content -Raw "$dest\selected.json" | ConvertFrom-Json).active.id
+    if (!(Test-Path "$dest\versions\$initial\docs\guide.md")) { throw 'Missing installed user guide.' }
     & "$root\install.ps1" -Destination $dest
     & "$root\install.ps1" -Destination $dest -Rollback
     if ((Get-Content -Raw "$dest\selected.json" | ConvertFrom-Json).active.id -ne $initial) { throw 'Installer rollback failed.' }

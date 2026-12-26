@@ -116,7 +116,7 @@ try {
         & "$PSScriptRoot\build.ps1" -LocalId $id | Out-Host
         $candidate = Join-Path $dir 'frank.exe'
         $version = & $candidate --version
-        if ($LASTEXITCODE -or $version -notmatch '^frank \d+\.\d+\.\d+$') { throw 'Startup check failed.' }
+        if ($LASTEXITCODE -or $version -notmatch '^frank \d+\.\d+\.\d+(-rc\.[1-9]\d*)?$') { throw 'Startup check failed.' }
         $next = Describe-Build $id $candidate
         if ($Action -eq 'Evaluate') {
             $report = Evaluate-Build $exe $candidate
